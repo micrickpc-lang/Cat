@@ -12,15 +12,17 @@ import org.mozilla.geckoview.GeckoSession.PermissionDelegate.ContentPermission
 import org.mozilla.geckoview.WebRequestError
 
 internal class BrowserSession(private val runtime: GeckoRuntime) {
-    val session = GeckoSession(BrowserPrivacy.sessionSettings())
     var location by mutableStateOf("")
         private set
     var message by mutableStateOf<String?>(null)
         private set
     var canGoBack by mutableStateOf(false)
         private set
+    var session by mutableStateOf(openPrivateSession())
+        private set
 
-    init {
+    private fun openPrivateSession(): GeckoSession {
+        val session = GeckoSession(BrowserPrivacy.sessionSettings())
         session.navigationDelegate = object : NavigationDelegate {
             override fun onLoadRequest(
                 session: GeckoSession,
@@ -76,11 +78,12 @@ internal class BrowserSession(private val runtime: GeckoRuntime) {
             ): GeckoResult<Int> = GeckoResult.fromValue(ContentPermission.VALUE_DENY)
         }
         session.contentDelegate = object : GeckoSession.ContentDelegate {
-            override fun onCrash(session: GeckoSession) = onContentProcessExit()
+            override fun onCrash(session: GeckoSession) = onContentProcessExit(session)
 
-            override fun onKill(session: GeckoSession) = onContentProcessExit()
+            override fun onKill(session: GeckoSession) = onContentProcessExit(session)
         }
         session.open(runtime)
+        return session
     }
 
     fun load(input: String): Boolean {
@@ -89,7 +92,7 @@ internal class BrowserSession(private val runtime: GeckoRuntime) {
             message = "Enter a valid HTTPS address."
             return false
         }
-        if (!session.isOpen) session.open(runtime)
+        if (!session.isOpen) session = openPrivateSession()
         message = null
         session.loadUri(address)
         return true
@@ -104,7 +107,18 @@ internal class BrowserSession(private val runtime: GeckoRuntime) {
         message = null
     }
 
-    private fun onContentProcessExit() {
+    fun close() {
+        discardSession(session)
+    }
+
+    private fun discardSession(session: GeckoSession) {
+        if (session.isOpen) session.close()
+        runtime.storageController.clearDataForSessionContext(checkNotNull(session.settings.contextId))
+    }
+
+    private fun onContentProcessExit(exited: GeckoSession) {
+        discardSession(exited)
+        if (exited !== session) return
         location = ""
         canGoBack = false
         message = "The web process closed. Enter an address to start again."

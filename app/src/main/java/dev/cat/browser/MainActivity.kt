@@ -54,7 +54,7 @@ class MainActivity : ComponentActivity() {
             getSystemService(ContentCaptureManager::class.java)?.setContentCaptureEnabled(false)
         }
 
-        browser = BrowserSession(BrowserPrivacy.runtime(this))
+        browser = BrowserPrivacy.openBrowser(this)
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
                 BrowserScreen(browser, onExit = ::finish)
@@ -63,7 +63,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        browser.session.close()
+        BrowserPrivacy.closeBrowser(browser)
         super.onDestroy()
     }
 }
@@ -124,11 +124,15 @@ private fun BrowserScreen(browser: BrowserSession, onExit: () -> Unit) {
                         isSaveEnabled = false
                         isSaveFromParentEnabled = false
                         setAutofillEnabled(false)
-                        setSession(browser.session)
                     }
                 },
                 onRelease = { it.releaseSession() },
-                update = {},
+                update = { view ->
+                    if (view.session !== browser.session) {
+                        view.releaseSession()
+                        view.setSession(browser.session)
+                    }
+                },
             )
         }
     }
