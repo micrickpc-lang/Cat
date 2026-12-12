@@ -1,0 +1,340 @@
+"""Host-side Gecko privacy regression checks for the disposable Android audit build."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import subprocess
+import time
+
+
+PACKAGE = "dev.cat.browser.audit"
+RUNNER = f"{PACKAGE}.test/dev.cat.browser.PrivacyAuditInstrumentation"
+FIXTURE = "https://example.net/"
+
+
+class GeckoConnection:
+    def __init__(self, port):
+        self.socket = socket.create_connection(("127.0.0.1", port), timeout=10)
+        self.reader = self.socket.makefile("rb")
+        self.targets = {}
+        try:
+            if self.receive().get("applicationType") != "browser":
+                raise RuntimeError("Unexpected Gecko debugger greeting")
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        self.reader.close()
+        self.socket.close()
+
+    def receive(self):
+        header = bytearray()
+        while (character := self.reader.read(1)) != b":":
+            if not character:
+                raise EOFError("Gecko closed its audit socket")
+            header += character
+        packet = json.loads(self.reader.read(int(header)))
+        if packet.get("type") == "target-available-form":
+            target = packet["target"]
+            self.targets[target["browsingContextID"]] = target
+        if packet.get("type") == "target-destroyed-form":
+            actor = packet["target"]["actor"]
+            self.targets = {context_id: target for context_id, target in self.targets.items()
+                            if target["actor"] != actor}
+        return packet
+
+    def request(self, actor, method, **fields):
+        packet = json.dumps({"to": actor, "type": method, **fields}).encode("utf-8")
+        self.socket.sendall(str(len(packet)).encode("ascii") + b":" + packet)
+        while True:
+            response = self.receive()
+            if response.get("from") == actor and not response.get("type"):
+                if "error" in response:
+                    raise RuntimeError(f"Gecko {method}: {response['error']}: {response.get('message')}")
+                return response
+
+    def evaluate(self, console, javascript):
+        """Return the JSON-serializable value of an expression in its target realm."""
+        text = f"""(async () => {{
+            try {{ return JSON.stringify({{value: await ({javascript})}}); }}
+            catch (error) {{ return JSON.stringify({{error: String(error)}}); }}
+        }})()"""
+        evaluation = self.request(console, "evaluateJSAsync", text=text, mapped={"await": True})["resultID"]
+        while True:
+            result = self.receive()
+            if result.get("resultID") == evaluation:
+                if result.get("exceptionMessage"):
+                    raise RuntimeError(f"Gecko expression failed: {result['exceptionMessage']}")
+                reply = json.loads(result["result"])
+                if "error" in reply:
+                    raise RuntimeError(f"Gecko expression failed: {reply['error']}")
+                return reply["value"]
+
+    def parent_console(self):
+        descriptor = self.request("root", "getProcess", id=0)["processDescriptor"]
+        return self.request(descriptor["actor"], "getTarget")["process"]["consoleActor"]
+
+    def watch(self, tab):
+        watcher = self.request(tab["actor"], "getWatcher", isServerTargetSwitchingEnabled=True)
+        self.request(watcher["actor"], "watchTargets", targetType="frame")
+
+    def navigate(self, tab, url):
+        self.request(tab["actor"], "navigateTo", url=url, waitForLoad=True)
+
+        def loaded_target():
+            tabs = self.request("root", "listTabs")["tabs"]
+            for candidate in tabs:
+                if candidate["browserId"] == tab["browserId"]:
+                    context_id = candidate["browsingContextID"]
+                    target = self.targets.get(context_id)
+                    if target and target.get("url") == url:
+                        return candidate
+            return None
+
+        tab.update(wait_for(f"Gecko target at {url}", loaded_target))
+        return tab["browsingContextID"]
+
+    def evaluate_in(self, context_id, javascript):
+        return self.evaluate(self.targets[context_id]["consoleActor"], javascript)
+
+
+def adb_path():
+    sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
+    return str(Path(sdk) / "platform-tools" / ("adb.exe" if os.name == "nt" else "adb")) if sdk else "adb"
+
+
+def wait_for(description, check, timeout=20):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if result := check():
+            return result
+        time.sleep(0.25)
+    raise RuntimeError(f"Timed out waiting for {description}")
+
+
+def require(condition, description):
+    if not condition:
+        raise AssertionError(description)
+    print(f"PASS {description}", flush=True)
+
+
+def site_state(gecko, context_id, value=None, clear=False):
+    """Use only the synthetic Cat audit keys on the HTTPS example origin."""
+    return gecko.evaluate_in(context_id, f"""(async () => {{
+        const key = 'cat_privacy_audit_probe';
+        const value = {json.dumps(value)};
+        const clear = {json.dumps(clear)};
+        const opening = indexedDB.open(key, 1);
+        opening.onupgradeneeded = () => opening.result.createObjectStore('probe');
+        const resultOf = request => new Promise((resolve, reject) => {{
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () => reject(request.error);
+        }});
+        const database = await resultOf(opening);
+        try {{
+            if (value !== null || clear) {{
+                const attributes = '; Path=/; Secure; SameSite=None; Max-Age=';
+                if (clear) {{
+                    document.cookie = key + '=' + attributes + '0';
+                    localStorage.removeItem(key);
+                }} else {{
+                    document.cookie = key + '=' + value + attributes + '300';
+                    localStorage.setItem(key, value);
+                }}
+                const write = database.transaction('probe', 'readwrite');
+                const committed = new Promise((resolve, reject) => {{
+                    write.oncomplete = resolve;
+                    write.onabort = () => reject(write.error);
+                }});
+                const store = write.objectStore('probe');
+                if (clear) store.delete(key);
+                else store.put(value, key);
+                await committed;
+            }}
+            const cookie = document.cookie.split('; ').find(item => item.startsWith(key + '='));
+            const stored = await resultOf(database.transaction('probe').objectStore('probe').get(key));
+            return [cookie?.slice(key.length + 1) ?? null, localStorage.getItem(key), stored ?? null];
+        }} finally {{
+            database.close();
+        }}
+    }})()""")
+
+
+def page_tree(gecko, console, context_id):
+    return gecko.evaluate(console, f"""(() => {{
+        const describe = context => {{
+            const window = context.currentWindowGlobal;
+            return {{ id: context.id, private: context.usePrivateBrowsing,
+                storageContext: context.originAttributes.geckoViewSessionContextId,
+                pid: window?.osPid, remoteType: window?.remoteType,
+                url: window?.documentURI?.spec, children: context.children.map(describe) }};
+        }};
+        const context = BrowsingContext.get({context_id});
+        return context ? describe(context) : null;
+    }})()""")
+
+
+def stored_origins(gecko, console, context_id):
+    return gecko.evaluate(console, f"""(async () => {{
+        const context = {json.dumps(context_id)};
+        const pattern = JSON.stringify({{ privateBrowsingId: 1, geckoViewSessionContextId: context }});
+        const cookies = Services.cookies.getCookiesWithOriginAttributes(pattern, 'example.net');
+        const request = Services.qms.listCachedOrigins();
+        const origins = await new Promise((resolve, reject) => {{
+            request.callback = result => Components.isSuccessCode(result.resultCode)
+                ? resolve(result.result) : reject(result.resultName);
+        }});
+        const count = origins.filter(origin =>
+            ChromeUtils.createOriginAttributesFromOrigin(origin).geckoViewSessionContextId === context).length;
+        return [cookies.length, count];
+    }})()""")
+
+
+def attach_frame(gecko, console, tab):
+    top = tab["browsingContextID"]
+    gecko.evaluate_in(top, f"""(() => {{
+        const frame = document.createElement('iframe');
+        frame.src = {json.dumps(FIXTURE)};
+        document.body.append(frame);
+        return true;
+    }})()""")
+
+    def frame_ready():
+        tree = page_tree(gecko, console, top)
+        return next((child for child in tree["children"] if child.get("url") == FIXTURE
+                     and child["id"] in gecko.targets), None)
+
+    return wait_for(f"HTTPS fixture frame under tab {top}", frame_ready)
+
+
+def check_processes(gecko, parent, top, child, adb, location):
+    browser_pid = gecko.evaluate(parent, "Services.appinfo.processID")
+    require(len({top["pid"], child["pid"], browser_pid}) == 3 and
+            all(item["pid"] > 0 and item["remoteType"].startswith("webIsolated=")
+                for item in (top, child)), f"cross-site iframe uses a separate isolated Gecko process on {location}")
+    users = {int(pid): user for user, pid in
+             (line.split() for line in adb("shell", "ps", "-A", "-o", "USER,PID").splitlines()[1:])}
+    require(all(re.fullmatch(r"u\d+_i\d+", users.get(item["pid"], "")) for item in (top, child)) and
+            users[top["pid"]] != users[child["pid"]],
+            f"Android assigns separate isolated UIDs on {location}")
+
+
+def run_checks(gecko, adb):
+    parent = gecko.parent_console()
+
+    def find_tabs():
+        tabs = gecko.request("root", "listTabs")["tabs"]
+        regular = next((tab for tab in tabs if tab["url"] == FIXTURE + "?cat-audit-regular"), None)
+        private = next((tab for tab in tabs if tab["url"] == "about:blank"), None)
+        return (regular, private) if regular and private else None
+
+    regular, private = wait_for("regular control and private Cat activity", find_tabs)
+    for tab in (regular, private):
+        gecko.watch(tab)
+
+    regular_id = regular["browsingContextID"]
+    private_id = private["browsingContextID"]
+    require(not page_tree(gecko, parent, regular_id)["private"] and
+            page_tree(gecko, parent, private_id)["private"], "Cat and the regular control use different private modes")
+    storage_context = page_tree(gecko, parent, private_id)["storageContext"]
+    require(bool(storage_context), "Cat uses a dedicated storage context")
+    require(gecko.evaluate(parent, "Services.appinfo.fissionAutostart"), "Gecko reports Fission active")
+    blank = [None, None, None]
+    try:
+        require(site_state(gecko, regular_id, "regular") == ["regular"] * 3,
+                "the regular control can write synthetic site state")
+        private_id = gecko.navigate(private, FIXTURE)
+        require(site_state(gecko, private_id) == blank, "regular state is hidden from the private session")
+        require(site_state(gecko, private_id, "private") == ["private"] * 3,
+                "first-party cookies, localStorage and IndexedDB work in private mode")
+        require(gecko.evaluate_in(private_id,
+                                  "[navigator.globalPrivacyControl, typeof RTCPeerConnection, isSecureContext]")
+                == [True, "undefined", True], "private page exposes GPC, HTTPS and no WebRTC peer connection")
+
+        frame_locations = ("https://example.com/", "https://example.org/")
+        for index, location in enumerate(frame_locations):
+            private_id = gecko.navigate(private, location)
+            frame = attach_frame(gecko, parent, private)
+            top = page_tree(gecko, parent, private_id)
+            check_processes(gecko, parent, top, frame, adb, location)
+            require(site_state(gecko, frame["id"]) == blank, f"unrelated site state is hidden on {location}")
+            marker = f"partition-{index}"
+            require(site_state(gecko, frame["id"], marker) == [marker] * 3,
+                    f"embedded state is usable within its partition on {location}")
+
+        gecko.navigate(private, frame_locations[0])
+        frame = attach_frame(gecko, parent, private)
+        require(site_state(gecko, frame["id"]) == ["partition-0"] * 3,
+                "returning to the first top-level site restores only its own partition")
+        private_id = gecko.navigate(private, FIXTURE)
+        require(site_state(gecko, private_id) == ["private"] * 3,
+                "partition writes leave first-party state unchanged during the session")
+        counts = stored_origins(gecko, parent, storage_context)
+        require(all(count >= 3 for count in counts),
+                f"the cleanup probe sees all three stores before closure (cookies and quota origins: {counts})")
+
+        adb("shell", "am", "start", "-W", "-f", "0x10008000", "-n", f"{PACKAGE}/dev.cat.browser.MainActivity")
+        _, replacement = wait_for("the reopened activity", find_tabs)
+        replacement_id = replacement["browsingContextID"]
+        wait_for("destruction of the previous Gecko browsing context",
+                 lambda: page_tree(gecko, parent, private_id) is None)
+        require(replacement_id != private_id and page_tree(gecko, parent, replacement_id)["private"],
+                "reopening Cat replaces its private context in the same Gecko runtime")
+        require(page_tree(gecko, parent, replacement_id)["storageContext"] not in ("", storage_context),
+                "the reopened session has a fresh storage context")
+        wait_for("retired cookies and quota-managed origins to clear",
+                 lambda: stored_origins(gecko, parent, storage_context) == [0, 0])
+        require(True, "Gecko reports no cookies or quota-managed origins for the retired context")
+        gecko.watch(replacement)
+        replacement_id = gecko.navigate(replacement, FIXTURE)
+        require(site_state(gecko, replacement_id) == blank, "private first-party state is gone after closure")
+        for location in frame_locations:
+            gecko.navigate(replacement, location)
+            frame = attach_frame(gecko, parent, replacement)
+            require(site_state(gecko, frame["id"]) == blank, f"private partition state is gone on {location}")
+        require(site_state(gecko, regular_id) == ["regular"] * 3,
+                "private browsing and closure leave regular site state unchanged")
+    finally:
+        site_state(gecko, regular_id, clear=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--serial", required=True, help="ADB serial of the audit device")
+    args = parser.parse_args()
+    command = [adb_path(), "-s", args.serial]
+
+    def adb(*arguments):
+        return subprocess.check_output([*command, *arguments], text=True, timeout=30).strip()
+
+    adb("shell", "am", "force-stop", PACKAGE)
+    port = int(adb("forward", "tcp:0", f"localabstract:{PACKAGE}/firefox-debugger-socket"))
+    try:
+        with subprocess.Popen([*command, "shell", "am", "instrument", "-w", RUNNER],
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as runner:
+            try:
+                def connect():
+                    if runner.poll() is not None:
+                        raise RuntimeError(f"Android audit instrumentation exited: {runner.stdout.read().strip()}")
+                    try:
+                        return GeckoConnection(port)
+                    except (OSError, EOFError):
+                        return None
+
+                gecko = wait_for("the Gecko audit socket", connect, timeout=30)
+                try:
+                    run_checks(gecko, adb)
+                finally:
+                    gecko.close()
+            finally:
+                adb("shell", "am", "force-stop", PACKAGE)
+    finally:
+        adb("forward", "--remove", f"tcp:{port}")
+
+
+if __name__ == "__main__":
+    main()
