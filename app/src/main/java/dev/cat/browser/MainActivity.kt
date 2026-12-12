@@ -43,7 +43,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import org.mozilla.geckoview.GeckoView
 
 class MainActivity : ComponentActivity() {
-    private lateinit var browser: BrowserSession
+    private lateinit var browser: BrowserTabs
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -57,7 +57,7 @@ class MainActivity : ComponentActivity() {
         browser = BrowserPrivacy.openBrowser(this)
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
-                BrowserScreen(browser, onExit = ::finish)
+                BrowserScreen(browser.selected, onExit = ::finish)
             }
         }
     }
