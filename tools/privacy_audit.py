@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import socket
 import subprocess
+import sys
 import time
 
 
@@ -83,7 +84,7 @@ class GeckoConnection:
         self.request(watcher["actor"], "watchTargets", targetType="frame")
 
     def navigate(self, tab, url):
-        self.request(tab["actor"], "navigateTo", url=url, waitForLoad=True)
+        self.request(tab["actor"], "navigateTo", url=url, waitForLoad=False)
 
         def loaded_target():
             tabs = self.request("root", "listTabs")["tabs"]
@@ -96,7 +97,14 @@ class GeckoConnection:
             return None
 
         tab.update(wait_for(f"Gecko target at {url}", loaded_target))
-        return tab["browsingContextID"]
+        context_id = tab["browsingContextID"]
+        self.evaluate_in(context_id, """(async () => {
+            if (document.readyState === 'loading') {
+                await new Promise(resolve => document.addEventListener('DOMContentLoaded', resolve, {once: true}));
+            }
+            return true;
+        })()""")
+        return context_id
 
     def evaluate_in(self, context_id, javascript):
         return self.evaluate(self.targets[context_id]["consoleActor"], javascript)
@@ -223,8 +231,66 @@ def check_processes(gecko, parent, top, child, adb, location):
             f"Android assigns separate isolated UIDs on {location}")
 
 
+def check_runtime(gecko, console):
+    preferences = {
+        "network.cookie.cookieBehavior.pbmode": 5,
+        "privacy.fingerprintingProtection.pbmode": True,
+        "privacy.resistFingerprinting": False,
+        "privacy.resistFingerprinting.pbmode": False,
+        "dom.security.https_only_mode": True,
+        "dom.security.https_only_mode_send_http_background_request": False,
+        "network.lna.blocking": True,
+        "network.trr.mode": 5,
+        "browser.safebrowsing.malware.enabled": True,
+        "browser.safebrowsing.phishing.enabled": True,
+        "browser.safebrowsing.realTime.enabled": False,
+        "dom.storage_access.auto_grants": False,
+        "privacy.restrict3rdpartystorage.heuristic.opened_window_after_interaction": False,
+        "privacy.restrict3rdpartystorage.heuristic.navigation": False,
+        "network.captive-portal-service.enabled": False,
+        "network.connectivity-service.enabled": False,
+        "datareporting.healthreport.uploadEnabled": False,
+        "datareporting.usage.uploadEnabled": False,
+        "toolkit.telemetry.unified": False,
+        "browser.region.network.url": "",
+        "dom.push.enabled": False,
+        "dom.webnotifications.enabled": False,
+    }
+    names = json.dumps(list(preferences))
+    live = gecko.evaluate(console, f"""Object.fromEntries({names}.map(name => {{
+        const prefs = Services.prefs;
+        const getter = {{ [prefs.PREF_BOOL]: 'getBoolPref', [prefs.PREF_INT]: 'getIntPref',
+                          [prefs.PREF_STRING]: 'getStringPref' }}[prefs.getPrefType(name)];
+        return [name, getter ? prefs[getter](name) : null];
+    }}))""")
+    mismatches = [name for name, value in preferences.items() if live[name] != value]
+    require(not mismatches, f"live Gecko privacy preferences match policy ({len(preferences)} preferences)"
+            if not mismatches else f"Gecko policy mismatch: {mismatches}")
+    require(gecko.evaluate(console, "Services.prefs.getStringPref('urlclassifier.trackingTable')"
+                           ".split(',').some(table => table.startsWith('content-track-'))"),
+            "the live classifier includes the strict content tracking list")
+
+
+def check_tracker_fixture(gecko, console):
+    # Query the installed Gecko classifier locally. The fixture host is never contacted.
+    def classified():
+        return gecko.evaluate(console, """(async () => {
+            const classifier = Cc['@mozilla.org/url-classifier/dbservice;1'].getService(Ci.nsIURIClassifier);
+            const feature = classifier.getFeatureByName('tracking-protection');
+            const uri = Services.io.newURI('https://itisatracker.org/');
+            return await new Promise(resolve => classifier.asyncClassifyLocalWithFeatures(
+                uri, [feature], Ci.nsIUrlClassifierFeature.blocklist,
+                matches => resolve(matches.some(match => match.list.includes('moztest-track-simple')))
+            ));
+        })()""")
+
+    wait_for("Gecko to classify Mozilla's synthetic tracker", classified, timeout=30)
+    print("PASS Gecko classifies Mozilla's synthetic tracker from the loaded blocklist", flush=True)
+
+
 def run_checks(gecko, adb):
     parent = gecko.parent_console()
+    check_runtime(gecko, parent)
 
     def find_tabs():
         tabs = gecko.request("root", "listTabs")["tabs"]
@@ -252,8 +318,14 @@ def run_checks(gecko, adb):
         require(site_state(gecko, private_id, "private") == ["private"] * 3,
                 "first-party cookies, localStorage and IndexedDB work in private mode")
         require(gecko.evaluate_in(private_id,
-                                  "[navigator.globalPrivacyControl, typeof RTCPeerConnection, isSecureContext]")
-                == [True, "undefined", True], "private page exposes GPC, HTTPS and no WebRTC peer connection")
+                                  "[navigator.globalPrivacyControl, typeof RTCPeerConnection, isSecureContext, "
+                                  "typeof PushManager, typeof Notification]")
+                == [True, "undefined", True, "undefined", "undefined"],
+                "private page exposes GPC and HTTPS with WebRTC, push and notifications unavailable")
+        require(gecko.evaluate_in(private_id, "[4, 8].includes(navigator.hardwareConcurrency) && "
+                                  "[0, 1, 5].includes(navigator.maxTouchPoints)"),
+                "private page reports Mozilla's Android CPU and touch buckets")
+        check_tracker_fixture(gecko, parent)
 
         frame_locations = ("https://example.com/", "https://example.org/")
         for index, location in enumerate(frame_locations):
@@ -299,7 +371,13 @@ def run_checks(gecko, adb):
         require(site_state(gecko, regular_id) == ["regular"] * 3,
                 "private browsing and closure leave regular site state unchanged")
     finally:
-        site_state(gecko, regular_id, clear=True)
+        original_error = sys.exception()
+        try:
+            site_state(gecko, regular_id, clear=True)
+        except (EOFError, KeyError, OSError, RuntimeError) as error:
+            if original_error is None:
+                raise
+            original_error.add_note(f"The synthetic regular-control state could not be cleared: {error}")
 
 
 def main():
