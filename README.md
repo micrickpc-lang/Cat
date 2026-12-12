@@ -1,8 +1,8 @@
 # Cat browser
 
-Cat is a Windows-built Android prototype with one private GeckoView session and a Compose address bar. It uses GeckoView `162.0.20261204170453` and opens to a blank page. Enter an HTTPS URL or a hostname to browse. Cat does not provide anonymity. Sites can still see the public IP address, correlate sign-ins and collect fingerprinting signals.
+Cat is a Windows-built Android browser with native Compose tabs and GeckoView `162.0.20261204170453`. Each private tab has its own site storage. Enter an HTTPS URL or a hostname to browse. Sites can still see the public IP address, correlate sign-ins, and collect fingerprinting signals.
 
-[Milestone 1.5 privacy audit, emulator results, and GrapheneOS test procedure](docs/privacy-audit.md)
+[Milestone 2 release, measurements, and GrapheneOS procedure](docs/milestone-2.md) · [Privacy audit](docs/privacy-audit.md) · [EFF comparison](docs/eff-comparison.md)
 
 ## Build and run on Windows
 
@@ -28,7 +28,7 @@ Use `-s <serial>` in place of `-d` if more than one device is connected. For an 
 | Tracking and cookies | Strict Gecko tracker lists, social and email tracker blocking, recognized tracking query parameter stripping, and bounce-tracker protection. Gecko partitions other third-party storage by top-level site. Cat disables automatic Storage Access API grants and the enabled opener and navigation heuristics. Tracking lists have gaps. Embedded sign-in and payment flows may break. |
 | Transport | The address bar rejects explicit HTTP, and Gecko applies HTTPS-Only to web requests. The bundled preferences disable Gecko's HTTP probe used to detect unreachable HTTPS sites. Gecko's Local Network Access checks and denied site permissions also cover ordinary web requests to loopback, which Gecko's HTTPS upgrader exempts. Native error messages provide no HTTP or TLS certificate override. HTTP-only sites, some LAN services and captive portal sign-in may be unavailable. |
 | DNS and fingerprinting | Gecko uses Android's resolver and respects the device's network and Private DNS configuration. Global Privacy Control and Gecko's private-mode fingerprinting protection are enabled. Disabling WebRTC prevents peer-connection discovery and breaks browser-based calls that depend on WebRTC. |
-| Storage and permissions | Each private session uses a fresh storage context. Cat closes the old session before opening another and requests context-scoped cleanup. Cat stores no app-level history, address drafts, downloads or restored sessions. Android backups, app-window screenshots, content capture and autofill are disabled. Site permission requests are denied. Gecko retains an app-private profile, classification lists and operational files. |
+| Storage and permissions | Each tab uses a fresh private storage context. Closing a tab clears its quota-managed storage. Gecko reclaims any remaining cookies from that tab after the last private tab closes. Cat stores no app-level history, address drafts, downloads, or restored sessions. Android backups, app-window screenshots, content capture, and autofill are disabled. Site permission requests are denied. Gecko retains an app-private profile, classification lists, and operational files. |
 | Browser services | Gecko Safe Browsing stays enabled with real-time lookups disabled. Gecko can contact network services for blocklist updates and certificate validation. Cat opts out of engine health and usage uploads and disables web push, notifications and the network region lookup. |
 
 Sources for the engine controls include [GeckoView runtime settings](https://mozilla.github.io/geckoview/javadoc/mozilla-central/org/mozilla/geckoview/GeckoRuntimeSettings.html), [GeckoView content blocking](https://mozilla.github.io/geckoview/javadoc/mozilla-central/org/mozilla/geckoview/ContentBlocking.Settings.html), and the [pinned Gecko security preferences](https://github.com/mozilla-firefox/firefox/blob/FIREFOX_162_0_RELEASE/modules/libpref/init/StaticPrefList.yaml). Review the packaged preferences and rerun the device checks when updating GeckoView.
@@ -51,5 +51,4 @@ Sources for the engine controls include [GeckoView runtime settings](https://moz
 
 ## Later milestones
 
-2. Add desktop-style top tabs in Compose. Keep animations on the tab strip, with a translucent fallback and blur budget assessed on the phone.
 3. Add Rust through JNI for privacy settings and data handling. Review the data model, JNI ownership and failure behavior before creating persistent stores.
