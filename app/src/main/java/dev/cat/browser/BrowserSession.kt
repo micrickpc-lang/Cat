@@ -1,5 +1,7 @@
 package dev.cat.browser
 
+import android.graphics.Bitmap
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -10,14 +12,29 @@ import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSession.NavigationDelegate
 import org.mozilla.geckoview.GeckoSession.PermissionDelegate.ContentPermission
 import org.mozilla.geckoview.WebRequestError
+import java.net.URI
 
-internal class BrowserSession(private val runtime: GeckoRuntime) {
+@Stable
+internal class BrowserSession(private val runtime: GeckoRuntime, val id: Int) {
+    private var closed = false
+    private var title by mutableStateOf("")
+    private var attemptedIcon: String? = null
+    var iconAddress by mutableStateOf<String?>(null)
+        private set
+    var favicon by mutableStateOf<Bitmap?>(null)
+        private set
     var location by mutableStateOf("")
         private set
     var message by mutableStateOf<String?>(null)
         private set
     var canGoBack by mutableStateOf(false)
         private set
+    var canGoForward by mutableStateOf(false)
+        private set
+    var progress by mutableStateOf<Int?>(null)
+        private set
+    val host: String get() = if (location.isEmpty()) "" else URI.create(location).host.orEmpty()
+    val displayTitle: String get() = title.ifBlank { host.ifBlank { "New tab" } }
     var session by mutableStateOf(openPrivateSession())
         private set
 
@@ -46,10 +63,18 @@ internal class BrowserSession(private val runtime: GeckoRuntime) {
                 hasUserGesture: Boolean,
             ) {
                 location = url?.takeIf(HttpsAddress::permitsNavigation).orEmpty()
+                if (SiteIcons.addressFor(location) != attemptedIcon) {
+                    favicon = null
+                    attemptedIcon = null
+                }
             }
 
             override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
                 this@BrowserSession.canGoBack = canGoBack
+            }
+
+            override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) {
+                this@BrowserSession.canGoForward = canGoForward
             }
 
             override fun onLoadError(
@@ -57,6 +82,7 @@ internal class BrowserSession(private val runtime: GeckoRuntime) {
                 uri: String?,
                 error: WebRequestError,
             ): GeckoResult<String>? {
+                progress = null
                 message = when {
                     error.code == WebRequestError.ERROR_HTTPS_ONLY -> "A secure connection is required."
                     error.category == WebRequestError.ERROR_CATEGORY_SECURITY -> "The secure connection failed."
@@ -69,6 +95,18 @@ internal class BrowserSession(private val runtime: GeckoRuntime) {
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
                 message = null
+                title = ""
+                iconAddress = null
+                progress = 0
+            }
+
+            override fun onProgressChange(session: GeckoSession, progress: Int) {
+                if (this@BrowserSession.progress != null) this@BrowserSession.progress = progress
+            }
+
+            override fun onPageStop(session: GeckoSession, success: Boolean) {
+                progress = null
+                if (success) iconAddress = SiteIcons.addressFor(location)
             }
         }
         session.permissionDelegate = object : GeckoSession.PermissionDelegate {
@@ -78,6 +116,10 @@ internal class BrowserSession(private val runtime: GeckoRuntime) {
             ): GeckoResult<Int> = GeckoResult.fromValue(ContentPermission.VALUE_DENY)
         }
         session.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onTitleChange(session: GeckoSession, title: String?) {
+                this@BrowserSession.title = title.orEmpty().trim().take(256)
+            }
+
             override fun onCrash(session: GeckoSession) = onContentProcessExit(session)
 
             override fun onKill(session: GeckoSession) = onContentProcessExit(session)
@@ -87,6 +129,7 @@ internal class BrowserSession(private val runtime: GeckoRuntime) {
     }
 
     fun load(input: String): Boolean {
+        if (closed) return false
         val address = HttpsAddress.fromInput(input)
         if (address == null) {
             message = "Enter a valid HTTPS address."
@@ -103,11 +146,44 @@ internal class BrowserSession(private val runtime: GeckoRuntime) {
         session.goBack()
     }
 
+    fun goForward() {
+        message = null
+        session.goForward()
+    }
+
+    fun reloadOrStop() {
+        if (progress != null) {
+            session.stop()
+            progress = null
+        } else if (session.isOpen && location.isNotEmpty()) {
+            message = null
+            session.reload()
+        }
+    }
+
+    fun setVisible(visible: Boolean) {
+        if (session.isOpen) session.setActive(visible)
+    }
+
+    fun requestFavicon() {
+        val address = iconAddress ?: return
+        if (closed || address == attemptedIcon) return
+        attemptedIcon = address
+        val owner = session
+        SiteIcons.load(runtime, address) { bitmap ->
+            if (!closed && session === owner && attemptedIcon == address) favicon = bitmap
+        }
+    }
+
     fun dismissMessage() {
         message = null
     }
 
     fun close() {
+        if (closed) return
+        closed = true
+        favicon = null
+        iconAddress = null
         discardSession(session)
     }
 
@@ -120,7 +196,13 @@ internal class BrowserSession(private val runtime: GeckoRuntime) {
         discardSession(exited)
         if (exited !== session) return
         location = ""
+        title = ""
+        favicon = null
+        attemptedIcon = null
+        iconAddress = null
         canGoBack = false
+        canGoForward = false
+        progress = null
         message = "The web process closed. Enter an address to start again."
     }
 }

@@ -10,15 +10,15 @@ import java.util.UUID
 
 internal object BrowserPrivacy {
     private var runtime: GeckoRuntime? = null
-    private var activeBrowser: BrowserSession? = null
+    private var activeBrowser: BrowserTabs? = null
 
-    fun openBrowser(context: Context): BrowserSession {
+    fun openBrowser(context: Context): BrowserTabs {
         // Android can start the next Activity before destroying the previous one.
         activeBrowser?.close()
-        return BrowserSession(runtime(context)).also { activeBrowser = it }
+        return BrowserTabs(runtime(context)).also { activeBrowser = it }
     }
 
-    fun closeBrowser(browser: BrowserSession) {
+    fun closeBrowser(browser: BrowserTabs) {
         if (activeBrowser === browser) {
             activeBrowser = null
             browser.close()
