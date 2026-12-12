@@ -41,16 +41,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onStart() {
-        super.onStart()
-        browser.selected.setVisible(true)
-    }
-
-    override fun onStop() {
-        browser.selected.setVisible(false)
-        super.onStop()
-    }
-
     override fun onDestroy() {
         BrowserPrivacy.closeBrowser(browser)
         super.onDestroy()

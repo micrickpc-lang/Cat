@@ -24,7 +24,6 @@ internal class BrowserTabs(private val runtime: GeckoRuntime) {
 
     fun select(tab: BrowserSession) {
         if (closed || tab !in tabs || tab === selected) return
-        selected.setVisible(false)
         selected = tab
     }
 
