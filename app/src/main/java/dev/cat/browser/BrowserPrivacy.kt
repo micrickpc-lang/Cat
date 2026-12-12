@@ -6,9 +6,24 @@ import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.GeckoSessionSettings
 import java.io.File
+import java.util.UUID
 
 internal object BrowserPrivacy {
     private var runtime: GeckoRuntime? = null
+    private var activeBrowser: BrowserSession? = null
+
+    fun openBrowser(context: Context): BrowserSession {
+        // Android can start the next Activity before destroying the previous one.
+        activeBrowser?.close()
+        return BrowserSession(runtime(context)).also { activeBrowser = it }
+    }
+
+    fun closeBrowser(browser: BrowserSession) {
+        if (activeBrowser === browser) {
+            activeBrowser = null
+            browser.close()
+        }
+    }
 
     // Called on the main thread. GeckoView supports one runtime per process.
     fun runtime(context: Context): GeckoRuntime {
@@ -62,6 +77,7 @@ internal object BrowserPrivacy {
 
     fun sessionSettings(): GeckoSessionSettings = GeckoSessionSettings.Builder()
         .usePrivateMode(true)
+        .contextId(UUID.randomUUID().toString())
         .useTrackingProtection(true)
         .build()
 }
