@@ -161,10 +161,6 @@ internal class BrowserSession(private val runtime: GeckoRuntime, val id: Int) {
         }
     }
 
-    fun setVisible(visible: Boolean) {
-        if (session.isOpen) session.setActive(visible)
-    }
-
     fun requestFavicon() {
         val address = iconAddress ?: return
         if (closed || address == attemptedIcon) return

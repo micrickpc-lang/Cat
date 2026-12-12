@@ -44,6 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -215,6 +216,7 @@ private fun NavigationBar(tab: BrowserSession, colors: GlassColors, effects: Boo
     val focus = LocalFocusManager.current
     var editing by remember(tab) { mutableStateOf(false) }
     var draft by remember(tab) { mutableStateOf("") }
+    val loading by remember(tab) { derivedStateOf { tab.progress != null } }
     val submit = { if (tab.load(if (editing) draft else tab.location)) focus.clearFocus() }
     val energy = animateFloatAsState(if (editing) 1f else .36f, spring(stiffness = Spring.StiffnessMedium),
         label = "address reflection")
@@ -254,7 +256,6 @@ private fun NavigationBar(tab: BrowserSession, colors: GlassColors, effects: Boo
             )
             if (editing) ActionIcon(Glyph.Forward, "Open address", colors, draft.isNotBlank(), onClick = submit)
         }
-        val loading = tab.progress != null
         ActionIcon(if (loading) Glyph.Stop else Glyph.Reload, if (loading) "Stop loading" else "Reload", colors,
             loading || tab.location.isNotEmpty(), onClick = tab::reloadOrStop)
     }
@@ -271,6 +272,7 @@ private fun LoadProgress(tab: BrowserSession, colors: GlassColors) {
 
 @Composable
 private fun Page(tab: BrowserSession, colors: GlassColors, onAddress: () -> Unit, modifier: Modifier) {
+    val showStart by remember(tab) { derivedStateOf { tab.location.isEmpty() && tab.progress == null } }
     Box(modifier) {
         AndroidView(
             factory = { context ->
@@ -283,17 +285,18 @@ private fun Page(tab: BrowserSession, colors: GlassColors, onAddress: () -> Unit
             modifier = Modifier.fillMaxSize(),
             onRelease = { it.releaseSession() },
             update = { view ->
+                // GeckoView updates session visibility when a display detaches or attaches.
                 if (view.session !== tab.session) {
                     view.releaseSession()
                     view.setSession(tab.session)
-                    tab.setVisible(true)
                 }
-                view.importantForAccessibility = if (tab.location.isEmpty() && tab.progress == null) {
+                val accessibility = if (showStart) {
                     View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
                 } else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                if (view.importantForAccessibility != accessibility) view.importantForAccessibility = accessibility
             },
         )
-        if (tab.location.isEmpty() && tab.progress == null) {
+        if (showStart) {
             Column(Modifier.fillMaxSize().background(colors.background),
                 verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                 BrowserGlyph(Glyph.Shield, colors.accent, Modifier.size(38.dp))
