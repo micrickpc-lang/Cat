@@ -1,0 +1,48 @@
+plugins {
+    id("com.android.application") version "9.5.2"
+    id("org.jetbrains.kotlin.plugin.compose") version "2.4.21"
+}
+
+android {
+    namespace = "dev.cat.browser"
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
+
+    defaultConfig {
+        applicationId = "dev.cat.browser"
+        minSdk = 28
+        targetSdk = 36
+        versionCode = 1
+        versionName = "0.1.0"
+    }
+
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "x86_64")
+            isUniversalApk = false
+        }
+    }
+
+    buildFeatures {
+        compose = true
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation(platform("androidx.compose:compose-bom:2026.11.01"))
+    implementation("androidx.activity:activity-compose:1.12.0")
+    implementation("androidx.compose.material3:material3")
+    implementation("org.mozilla.geckoview:geckoview:162.0.20261204170453")
+
+    testImplementation("junit:junit:4.13.2")
+}
