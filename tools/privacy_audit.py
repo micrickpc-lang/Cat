@@ -9,6 +9,7 @@ import socket
 import subprocess
 import sys
 import time
+import xml.etree.ElementTree as ET
 
 
 PACKAGE = "dev.cat.browser.audit"
@@ -288,6 +289,80 @@ def check_tracker_fixture(gecko, console):
     print("PASS Gecko classifies Mozilla's synthetic tracker from the loaded blocklist", flush=True)
 
 
+def tap_chrome(adb, label):
+    filename = "/data/local/tmp/cat-tab-audit.xml"
+
+    def find_control():
+        adb("shell", "uiautomator", "dump", filename)
+        try:
+            tree = ET.fromstring(adb("shell", "cat", filename))
+        finally:
+            adb("shell", "rm", filename)
+        return next((node for node in tree.iter("node") if node.get("package") == PACKAGE and
+                     node.get("content-desc") == label and node.get("enabled") == "true"), None)
+
+    # Element objects without children are falsey, so return the bounds instead.
+    def bounds():
+        node = find_control()
+        return node.get("bounds") if node is not None else None
+
+    left, top, right, bottom = map(int, re.findall(r"\d+", wait_for(label, bounds)))
+    adb("shell", "input", "tap", str((left + right) // 2), str((top + bottom) // 2))
+
+
+def check_tabs(gecko, parent, first, adb):
+    def new_blank_tab(excluded_browser):
+        def find_tab():
+            return next((tab for tab in gecko.request("root", "listTabs")["tabs"]
+                         if tab["url"] == "about:blank" and tab["browserId"] != excluded_browser), None)
+
+        item = wait_for("a new Gecko tab", find_tab)
+        gecko.watch(item)
+        return item
+
+    first_id = gecko.navigate(first, FIXTURE)
+    first_context = page_tree(gecko, parent, first_id)["storageContext"]
+    gecko.evaluate_in(first_id, "(document.title = 'Audit tab A', globalThis.catSwitchMarker = 1)")
+    require(site_state(gecko, first_id, "tab-a") == ["tab-a"] * 3, "the first tab writes private site state")
+
+    tap_chrome(adb, "New tab")
+    second = new_blank_tab(first["browserId"])
+    second_id = gecko.navigate(second, FIXTURE)
+    second_context = page_tree(gecko, parent, second_id)["storageContext"]
+    require(second_context and second_context != first_context, "private tabs use independent storage contexts")
+    require(site_state(gecko, second_id) == [None] * 3, "a second tab cannot see the first tab's site state")
+    gecko.evaluate_in(second_id, "(document.title = 'Audit tab B', globalThis.catSwitchMarker = 2)")
+    require(site_state(gecko, second_id, "tab-b") == ["tab-b"] * 3, "the second tab writes its own state")
+
+    for label, context, marker in (("Tab: Audit tab A", first_id, 1), ("Tab: Audit tab B", second_id, 2)):
+        tap_chrome(adb, label)
+        wait_for(label + " Gecko document to become visible", lambda: gecko.evaluate_in(
+            context, f"document.visibilityState === 'visible' && globalThis.catSwitchMarker === {marker}"))
+    print("PASS switching in the native tab strip preserves both loaded Gecko documents", flush=True)
+
+    tap_chrome(adb, "Close tab: Audit tab A")
+    wait_for("the first tab to close", lambda: page_tree(gecko, parent, first_id) is None)
+    wait_for("the first tab's quota origins to clear", lambda: stored_origins(gecko, parent, first_context)[1] == 0)
+    retained = stored_origins(gecko, parent, first_context)[0]
+    print(f"PASS closed-tab quota origins are gone; Gecko private cookies during the live epoch: {retained}",
+          flush=True)
+    require(site_state(gecko, second_id) == ["tab-b"] * 3, "closing one tab leaves the other tab's state intact")
+
+    tap_chrome(adb, "New tab")
+    third = new_blank_tab(second["browserId"])
+    third_id = gecko.navigate(third, FIXTURE)
+    gecko.evaluate_in(third_id, "(document.title = 'Audit tab C')")
+    require(site_state(gecko, third_id) == [None] * 3, "a new tab cannot read retired or live tab state")
+    tap_chrome(adb, "Close tab: Audit tab C")
+    tap_chrome(adb, "Close tab: Audit tab B")
+    wait_for("the last old tab to close", lambda: page_tree(gecko, parent, second_id) is None)
+    fresh = new_blank_tab(second["browserId"])
+    wait_for("both old contexts' site data to clear", lambda: all(
+        stored_origins(gecko, parent, context) == [0, 0] for context in (first_context, second_context)))
+    require(site_state(gecko, gecko.navigate(fresh, FIXTURE)) == [None] * 3,
+            "closing the last old tab clears retired cookies and resets browsing state")
+
+
 def run_checks(gecko, adb):
     parent = gecko.parent_console()
     check_runtime(gecko, parent)
@@ -368,6 +443,7 @@ def run_checks(gecko, adb):
             gecko.navigate(replacement, location)
             frame = attach_frame(gecko, parent, replacement)
             require(site_state(gecko, frame["id"]) == blank, f"private partition state is gone on {location}")
+        check_tabs(gecko, parent, replacement, adb)
         require(site_state(gecko, regular_id) == ["regular"] * 3,
                 "private browsing and closure leave regular site state unchanged")
     finally:
@@ -387,7 +463,7 @@ def main():
     command = [adb_path(), "-s", args.serial]
 
     def adb(*arguments):
-        return subprocess.check_output([*command, *arguments], text=True, timeout=30).strip()
+        return subprocess.check_output([*command, *arguments], encoding="utf-8", timeout=30).strip()
 
     adb("shell", "am", "force-stop", PACKAGE)
     port = int(adb("forward", "tcp:0", f"localabstract:{PACKAGE}/firefox-debugger-socket"))
