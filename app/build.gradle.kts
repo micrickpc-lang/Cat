@@ -17,7 +17,17 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
+        testInstrumentationRunner = "dev.cat.browser.PrivacyAuditInstrumentation"
     }
+
+    buildTypes {
+        create("privacyAudit") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".audit"
+            matchingFallbacks += "debug"
+        }
+    }
+    testBuildType = "privacyAudit"
 
     splits {
         abi {
