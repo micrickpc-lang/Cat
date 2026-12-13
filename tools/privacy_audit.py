@@ -179,12 +179,20 @@ def page_tree(gecko, console, context_id):
             const window = context.currentWindowGlobal;
             return {{ id: context.id, private: context.usePrivateBrowsing,
                 storageContext: context.originAttributes.geckoViewSessionContextId,
+                hasCurrentWindow: !!window,
                 pid: window?.osPid, remoteType: window?.remoteType,
                 url: window?.documentURI?.spec, children: context.children.map(describe) }};
         }};
         const context = BrowsingContext.get({context_id});
         return context ? describe(context) : null;
     }})()""")
+
+
+def tab_closed(gecko, parent, tab):
+    # A DevTools watcher can retain the BrowsingContext after Gecko destroys its window.
+    context = page_tree(gecko, parent, tab["browsingContextID"])
+    return (context is None or not context["hasCurrentWindow"]) and not any(
+        candidate["browserId"] == tab["browserId"] for candidate in gecko.request("root", "listTabs")["tabs"])
 
 
 def stored_origins(gecko, console, context_id):
@@ -289,25 +297,33 @@ def check_tracker_fixture(gecko, console):
     print("PASS Gecko classifies Mozilla's synthetic tracker from the loaded blocklist", flush=True)
 
 
-def tap_chrome(adb, label):
+def find_chrome(adb, label, prefer_clickable=False):
     filename = "/data/local/tmp/cat-tab-audit.xml"
+    if filename not in adb("shell", "uiautomator", "dump", filename):
+        return None
+    try:
+        tree = ET.fromstring(adb("shell", "cat", filename))
+    finally:
+        adb("shell", "rm", filename)
+    matches = [node for node in tree.iter("node") if node.get("package") == PACKAGE and
+               label in (node.get("content-desc"), node.get("text")) and node.get("enabled") == "true"]
+    if prefer_clickable:
+        return next((node for node in matches if node.get("clickable") == "true"), next(iter(matches), None))
+    return next(iter(matches), None)
 
-    def find_control():
-        adb("shell", "uiautomator", "dump", filename)
-        try:
-            tree = ET.fromstring(adb("shell", "cat", filename))
-        finally:
-            adb("shell", "rm", filename)
-        return next((node for node in tree.iter("node") if node.get("package") == PACKAGE and
-                     node.get("content-desc") == label and node.get("enabled") == "true"), None)
 
+def tap_chrome(adb, label, long_press=False):
     # Element objects without children are falsey, so return the bounds instead.
     def bounds():
-        node = find_control()
+        node = find_chrome(adb, label, prefer_clickable=True)
         return node.get("bounds") if node is not None else None
 
     left, top, right, bottom = map(int, re.findall(r"\d+", wait_for(label, bounds)))
-    adb("shell", "input", "tap", str((left + right) // 2), str((top + bottom) // 2))
+    point = str((left + right) // 2), str((top + bottom) // 2)
+    if long_press:
+        adb("shell", "input", "swipe", *point, *point, "700")
+    else:
+        adb("shell", "input", "tap", *point)
 
 
 def check_tabs(gecko, parent, first, adb):
@@ -339,9 +355,22 @@ def check_tabs(gecko, parent, first, adb):
         wait_for(label + " Gecko document to become visible", lambda: gecko.evaluate_in(
             context, f"document.visibilityState === 'visible' && globalThis.catSwitchMarker === {marker}"))
     print("PASS switching in the native tab strip preserves both loaded Gecko documents", flush=True)
+    require(find_chrome(adb, "Verified HTTPS connection") is not None, "the native lock reflects Gecko's TLS state")
+
+    tap_chrome(adb, "Browser menu")
+    tap_chrome(adb, "Settings")
+    tap_chrome(adb, "Appearance")
+    tap_chrome(adb, "Dark")
+    tap_chrome(adb, "Follow system")
+    adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    wait_for("the themed page to become visible", lambda: gecko.evaluate_in(
+        second_id, "document.visibilityState === 'visible' && globalThis.catSwitchMarker === 2"))
+    require(gecko.evaluate_in(first_id, "globalThis.catSwitchMarker === 1"),
+            "changing appearance and leaving settings preserves both Gecko documents")
 
     tap_chrome(adb, "Close tab: Audit tab A")
-    wait_for("the first tab to close", lambda: page_tree(gecko, parent, first_id) is None)
+    wait_for("the first tab to close", lambda: tab_closed(gecko, parent, first))
     wait_for("the first tab's quota origins to clear", lambda: stored_origins(gecko, parent, first_context)[1] == 0)
     retained = stored_origins(gecko, parent, first_context)[0]
     print(f"PASS closed-tab quota origins are gone; Gecko private cookies during the live epoch: {retained}",
@@ -353,14 +382,48 @@ def check_tabs(gecko, parent, first, adb):
     third_id = gecko.navigate(third, FIXTURE)
     gecko.evaluate_in(third_id, "(document.title = 'Audit tab C')")
     require(site_state(gecko, third_id) == [None] * 3, "a new tab cannot read retired or live tab state")
-    tap_chrome(adb, "Close tab: Audit tab C")
-    tap_chrome(adb, "Close tab: Audit tab B")
-    wait_for("the last old tab to close", lambda: page_tree(gecko, parent, second_id) is None)
+    tap_chrome(adb, "Tab: Audit tab B", long_press=True)
+    tap_chrome(adb, "Close other tabs")
+    wait_for("the neighboring tab to close", lambda: tab_closed(gecko, parent, third))
+    wait_for("the retained tab to become visible", lambda: gecko.evaluate_in(
+        second_id, "document.visibilityState === 'visible' && globalThis.catSwitchMarker === 2"))
+    print("PASS long-press Close other tabs keeps the chosen document", flush=True)
+
+    tap_chrome(adb, "New tab")
+    last = new_blank_tab(second["browserId"])
+    tap_chrome(adb, "Browser menu")
+    tap_chrome(adb, "Close all tabs")
+    tap_chrome(adb, "Close all tabs")
+    wait_for("the last old tab to close", lambda: tab_closed(gecko, parent, second))
+    wait_for("the selected tab to close", lambda: tab_closed(gecko, parent, last))
+    print("PASS Close all tabs also removes the selected tab", flush=True)
     fresh = new_blank_tab(second["browserId"])
     wait_for("both old contexts' site data to clear", lambda: all(
         stored_origins(gecko, parent, context) == [0, 0] for context in (first_context, second_context)))
     require(site_state(gecko, gecko.navigate(fresh, FIXTURE)) == [None] * 3,
             "closing the last old tab clears retired cookies and resets browsing state")
+    return fresh
+
+
+def check_clear_browsing_data(gecko, parent, fresh, regular_id, adb):
+    private_id = fresh["browsingContextID"]
+    private_context = page_tree(gecko, parent, private_id)["storageContext"]
+    require(site_state(gecko, private_id, "clear-data") == ["clear-data"] * 3,
+            "the clear-data test writes three private stores before clearing")
+    tap_chrome(adb, "Browser menu")
+    tap_chrome(adb, "Settings")
+    tap_chrome(adb, "Privacy and security")
+    tap_chrome(adb, "Clear browsing data")
+    tap_chrome(adb, "Clear browsing data")
+    wait_for("success from Gecko's clear-data API", lambda: find_chrome(adb, "Browsing data cleared.") is not None)
+    wait_for("the cleared Gecko document to close", lambda: tab_closed(gecko, parent, fresh))
+    print("PASS Clear browsing data closes the old private document", flush=True)
+    wait_for("the cleared context's data to disappear", lambda: stored_origins(gecko, parent, private_context) == [0, 0])
+    print("PASS Clear browsing data removes private cookies and quota-managed origins", flush=True)
+    require(site_state(gecko, regular_id) == [None] * 3,
+            "Clear browsing data also erases the independent regular audit control through Gecko's global API")
+    require(any(tab["url"] == "about:blank" for tab in gecko.request("root", "listTabs")["tabs"]),
+            "Clear browsing data opens a fresh private tab")
 
 
 def run_checks(gecko, adb):
@@ -428,7 +491,7 @@ def run_checks(gecko, adb):
         _, replacement = wait_for("the reopened activity", find_tabs)
         replacement_id = replacement["browsingContextID"]
         wait_for("destruction of the previous Gecko browsing context",
-                 lambda: page_tree(gecko, parent, private_id) is None)
+                 lambda: tab_closed(gecko, parent, private))
         require(replacement_id != private_id and page_tree(gecko, parent, replacement_id)["private"],
                 "reopening Cat replaces its private context in the same Gecko runtime")
         require(page_tree(gecko, parent, replacement_id)["storageContext"] not in ("", storage_context),
@@ -443,9 +506,10 @@ def run_checks(gecko, adb):
             gecko.navigate(replacement, location)
             frame = attach_frame(gecko, parent, replacement)
             require(site_state(gecko, frame["id"]) == blank, f"private partition state is gone on {location}")
-        check_tabs(gecko, parent, replacement, adb)
+        fresh = check_tabs(gecko, parent, replacement, adb)
         require(site_state(gecko, regular_id) == ["regular"] * 3,
                 "private browsing and closure leave regular site state unchanged")
+        check_clear_browsing_data(gecko, parent, fresh, regular_id, adb)
     finally:
         original_error = sys.exception()
         try:
