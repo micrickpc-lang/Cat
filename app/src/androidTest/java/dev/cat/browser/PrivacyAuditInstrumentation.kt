@@ -8,7 +8,15 @@ import android.content.pm.PackageManager
 import android.os.Bundle
 import android.security.NetworkSecurityPolicy
 import android.view.WindowManager
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import org.mozilla.geckoview.GeckoSession
+import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -22,6 +30,7 @@ class PrivacyAuditInstrumentation : Instrumentation() {
     override fun onStart() {
         check(targetContext.packageName == "dev.cat.browser.audit")
         checkAndroidPolicy()
+        checkPreferences()
         val activity = startActivitySync(
             Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         )
@@ -43,6 +52,46 @@ class PrivacyAuditInstrumentation : Instrumentation() {
                 BrowserPrivacy.runtime(targetContext).settings.remoteDebuggingEnabled = false
             }
             finish(0, Bundle())
+        }
+    }
+
+    private fun checkPreferences() = runBlocking {
+        val file = File.createTempFile("cat-preferences-", ".preferences_pb", targetContext.cacheDir)
+        val template = "https://example.net/?query={query}"
+        try {
+            val id = withPreferences(file) { store ->
+                val defaults = store.state.first()
+                check(defaults.appearance == Appearance.System && defaults.search.selected.id == "google")
+                store.setAppearance(Appearance.Dark)
+                store.setLightweight(true)
+                store.saveEngine(null, "Audit search", template)
+                store.state.first().search.custom.single().id.also { store.selectEngine(it) }
+            }
+            withPreferences(file) { store ->
+                val saved = store.state.first()
+                check(saved.appearance == Appearance.Dark && saved.lightweight)
+                check(saved.search.selected == SearchEngine(id, "Audit search", template))
+                store.saveEngine(id, "Edited search", template)
+                check(store.state.first().search.selected.name == "Edited search")
+                store.removeEngine(id)
+                check(store.state.first().search == SearchConfiguration())
+                store.selectEngine("brave")
+                store.resetSearch()
+                check(store.state.first().search == SearchConfiguration())
+                check(store.state.first().appearance == Appearance.Dark)
+            }
+        } finally {
+            file.delete()
+        }
+    }
+
+    private suspend fun <T> withPreferences(file: File, check: suspend (BrowserPreferences) -> T): T {
+        val job = Job()
+        val data = PreferenceDataStoreFactory.create(scope = CoroutineScope(job + Dispatchers.IO)) { file }
+        try {
+            return check(BrowserPreferences(data))
+        } finally {
+            job.cancelAndJoin()
         }
     }
 
