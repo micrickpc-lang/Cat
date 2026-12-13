@@ -20,9 +20,11 @@ def main():
     def adb(*arguments):
         return subprocess.check_output([*command, *arguments], timeout=30)
 
-    def capture(name, scene, dark):
+    def capture(name, scene, dark, solid=False, russian=False, fallback=False):
         start = adb("shell", "am", "start", "-W", "-f", "0x10008000", "-n", activity,
-                    "--es", "scene", scene, "--ez", "dark", str(dark).lower())
+                    "--es", "scene", scene, "--ez", "dark", str(dark).lower(),
+                    "--ez", "solid", str(solid).lower(), "--ez", "russian", str(russian).lower(),
+                    "--ez", "fallback", str(fallback).lower())
         if b"Status: ok" not in start:
             raise RuntimeError(start.decode())
         time.sleep(1.0)
@@ -38,7 +40,12 @@ def main():
         adb("shell", "settings", "put", "system", "user_rotation", "0")
         capture("new-tab-light", "new", False)
         capture("new-tab-dark", "new", True)
-        capture("search-engines", "search", False)
+        capture("new-tab-dark-solid", "new", True, solid=True)
+        capture("new-tab-dark-fallback", "new", True, fallback=True)
+        capture("settings-dark", "settings", True)
+        capture("search-engines", "search", True)
+        capture("settings-russian", "settings", True, russian=True)
+        capture("appearance-russian", "appearance", True, russian=True)
         capture("privacy-settings", "privacy", True)
         capture("browser-menu", "menu", False)
         adb("shell", "settings", "put", "system", "user_rotation", "1")
