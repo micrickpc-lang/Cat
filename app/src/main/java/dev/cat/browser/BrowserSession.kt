@@ -51,7 +51,7 @@ internal class BrowserSession(private val runtime: GeckoRuntime, override val id
     override val secureConnection: Boolean get() = verifiedOrigin != null && verifiedOrigin == originOf(location)
     val host: String get() = if (location.isEmpty()) "" else URI.create(location).host.orEmpty()
     override val displayTitle: String get() = title.ifBlank { host }
-    var session by mutableStateOf(openPrivateSession())
+    var session by mutableStateOf<GeckoSession?>(null)
         private set
 
     private fun openPrivateSession(): GeckoSession {
@@ -178,30 +178,32 @@ internal class BrowserSession(private val runtime: GeckoRuntime, override val id
             message = R.string.invalid_https
             return false
         }
-        if (!session.isOpen) session = openPrivateSession()
         message = null
         verifiedOrigin = null
-        session.loadUri(address)
+        val target = session?.takeIf { it.isOpen } ?: openPrivateSession().also { session = it }
+        progress = 0
+        target.loadUri(address)
         return true
     }
 
     fun goBack() {
         message = null
-        session.goBack()
+        session?.goBack()
     }
 
     fun goForward() {
         message = null
-        session.goForward()
+        session?.goForward()
     }
 
     fun reloadOrStop() {
+        val target = session ?: return
         if (progress != null) {
-            session.stop()
+            target.stop()
             progress = null
-        } else if (session.isOpen && location.isNotEmpty()) {
+        } else if (target.isOpen && location.isNotEmpty()) {
             message = null
-            session.reload()
+            target.reload()
         }
     }
 
@@ -209,7 +211,7 @@ internal class BrowserSession(private val runtime: GeckoRuntime, override val id
         val address = iconAddress ?: return
         if (closed || address == attemptedIcon) return
         attemptedIcon = address
-        val owner = session
+        val owner = session ?: return
         SiteIcons.load(runtime, address) { bitmap ->
             if (!closed && session === owner && attemptedIcon == address) favicon = bitmap
         }
@@ -224,7 +226,8 @@ internal class BrowserSession(private val runtime: GeckoRuntime, override val id
         closed = true
         favicon = null
         iconAddress = null
-        discardSession(session)
+        session?.let(::discardSession)
+        session = null
     }
 
     private fun discardSession(session: GeckoSession) {
@@ -235,6 +238,7 @@ internal class BrowserSession(private val runtime: GeckoRuntime, override val id
     private fun onContentProcessExit(exited: GeckoSession) {
         discardSession(exited)
         if (exited !== session) return
+        session = null
         location = ""
         title = ""
         verifiedOrigin = null

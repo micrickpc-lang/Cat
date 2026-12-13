@@ -326,24 +326,46 @@ def tap_chrome(adb, label, long_press=False):
         adb("shell", "input", "tap", *point)
 
 
+def gecko_tab_ids(gecko):
+    return {tab["browserId"] for tab in gecko.request("root", "listTabs")["tabs"]}
+
+
+def open_private_site(gecko, adb):
+    previous = gecko_tab_ids(gecko)
+    tap_chrome(adb, "HTTPS address")
+    adb("shell", "input", "text", FIXTURE)
+    tap_chrome(adb, "Open address")
+
+    def loaded():
+        return next((candidate for candidate in gecko.request("root", "listTabs")["tabs"]
+                     if candidate["url"] == FIXTURE and candidate["browserId"] not in previous), None)
+
+    tab = wait_for("a Gecko session started from the address bar", loaded)
+    gecko.watch(tab)
+    context = tab["browsingContextID"]
+
+    def ready():
+        if context not in gecko.targets:
+            gecko.request("root", "listTabs")
+        return context in gecko.targets and gecko.evaluate_in(
+            context, "document.readyState !== 'loading' && location.protocol === 'https:'")
+
+    wait_for("the new Gecko document", ready)
+    return tab
+
+
 def check_tabs(gecko, parent, first, adb):
-    def new_blank_tab(excluded_browser):
-        def find_tab():
-            return next((tab for tab in gecko.request("root", "listTabs")["tabs"]
-                         if tab["url"] == "about:blank" and tab["browserId"] != excluded_browser), None)
-
-        item = wait_for("a new Gecko tab", find_tab)
-        gecko.watch(item)
-        return item
-
     first_id = gecko.navigate(first, FIXTURE)
     first_context = page_tree(gecko, parent, first_id)["storageContext"]
     gecko.evaluate_in(first_id, "(document.title = 'Audit tab A', globalThis.catSwitchMarker = 1)")
     require(site_state(gecko, first_id, "tab-a") == ["tab-a"] * 3, "the first tab writes private site state")
 
+    open_ids = gecko_tab_ids(gecko)
     tap_chrome(adb, "New tab")
-    second = new_blank_tab(first["browserId"])
-    second_id = gecko.navigate(second, FIXTURE)
+    wait_for("the native blank tab", lambda: find_chrome(adb, "New tab search or address") is not None)
+    require(gecko_tab_ids(gecko) == open_ids, "opening a blank tab creates no Gecko session")
+    second = open_private_site(gecko, adb)
+    second_id = second["browsingContextID"]
     second_context = page_tree(gecko, parent, second_id)["storageContext"]
     require(second_context and second_context != first_context, "private tabs use independent storage contexts")
     require(site_state(gecko, second_id) == [None] * 3, "a second tab cannot see the first tab's site state")
@@ -357,17 +379,43 @@ def check_tabs(gecko, parent, first, adb):
     print("PASS switching in the native tab strip preserves both loaded Gecko documents", flush=True)
     require(find_chrome(adb, "Verified HTTPS connection") is not None, "the native lock reflects Gecko's TLS state")
 
-    tap_chrome(adb, "Browser menu")
-    tap_chrome(adb, "Settings")
-    tap_chrome(adb, "Appearance")
+    def appearance():
+        tap_chrome(adb, "Browser menu")
+        tap_chrome(adb, "Settings")
+        tap_chrome(adb, "Appearance")
+
+    def back_from_appearance():
+        adb("shell", "input", "keyevent", "KEYCODE_BACK")
+        adb("shell", "input", "keyevent", "KEYCODE_BACK")
+
+    def dark():
+        return gecko.evaluate_in(second_id, "matchMedia('(prefers-color-scheme: dark)').matches")
+
+    def languages():
+        return gecko.evaluate_in(second_id, "[navigator.language, ...navigator.languages]")
+
+    original_languages = languages()
+    original_accept_language = gecko.evaluate(parent, "Services.prefs.getCharPref('intl.accept_languages')")
+    appearance()
     tap_chrome(adb, "Dark")
+    wait_for("the browser theme to update prefers-color-scheme", dark)
+    tap_chrome(adb, "Always light")
+    wait_for("the independent website light theme", lambda: not dark())
+    tap_chrome(adb, "Always dark")
+    wait_for("the independent website dark theme", dark)
+    tap_chrome(adb, "Follow browser theme")
+    tap_chrome(adb, "Русский")
+    wait_for("the Russian settings title", lambda: find_chrome(adb, "Оформление") is not None)
+    require(languages() == original_languages and
+            gecko.evaluate(parent, "Services.prefs.getCharPref('intl.accept_languages')") == original_accept_language,
+            "Russian UI leaves Gecko's language list and Accept-Language setting intact")
+    tap_chrome(adb, "English")
     tap_chrome(adb, "Follow system")
-    adb("shell", "input", "keyevent", "KEYCODE_BACK")
-    adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    back_from_appearance()
     wait_for("the themed page to become visible", lambda: gecko.evaluate_in(
         second_id, "document.visibilityState === 'visible' && globalThis.catSwitchMarker === 2"))
     require(gecko.evaluate_in(first_id, "globalThis.catSwitchMarker === 1"),
-            "changing appearance and leaving settings preserves both Gecko documents")
+            "changing color scheme and UI language preserves both Gecko documents")
 
     tap_chrome(adb, "Close tab: Audit tab A")
     wait_for("the first tab to close", lambda: tab_closed(gecko, parent, first))
@@ -378,8 +426,8 @@ def check_tabs(gecko, parent, first, adb):
     require(site_state(gecko, second_id) == ["tab-b"] * 3, "closing one tab leaves the other tab's state intact")
 
     tap_chrome(adb, "New tab")
-    third = new_blank_tab(second["browserId"])
-    third_id = gecko.navigate(third, FIXTURE)
+    third = open_private_site(gecko, adb)
+    third_id = third["browsingContextID"]
     gecko.evaluate_in(third_id, "(document.title = 'Audit tab C')")
     require(site_state(gecko, third_id) == [None] * 3, "a new tab cannot read retired or live tab state")
     tap_chrome(adb, "Tab: Audit tab B", long_press=True)
@@ -390,17 +438,16 @@ def check_tabs(gecko, parent, first, adb):
     print("PASS long-press Close other tabs keeps the chosen document", flush=True)
 
     tap_chrome(adb, "New tab")
-    last = new_blank_tab(second["browserId"])
     tap_chrome(adb, "Browser menu")
     tap_chrome(adb, "Close all tabs")
     tap_chrome(adb, "Close all tabs")
     wait_for("the last old tab to close", lambda: tab_closed(gecko, parent, second))
-    wait_for("the selected tab to close", lambda: tab_closed(gecko, parent, last))
-    print("PASS Close all tabs also removes the selected tab", flush=True)
-    fresh = new_blank_tab(second["browserId"])
+    wait_for("a fresh start page", lambda: find_chrome(adb, "New tab search or address") is not None)
+    require(find_chrome(adb, "Tab: Audit tab B") is None, "Close all tabs leaves only the new native tab")
     wait_for("both old contexts' site data to clear", lambda: all(
         stored_origins(gecko, parent, context) == [0, 0] for context in (first_context, second_context)))
-    require(site_state(gecko, gecko.navigate(fresh, FIXTURE)) == [None] * 3,
+    fresh = open_private_site(gecko, adb)
+    require(site_state(gecko, fresh["browsingContextID"]) == [None] * 3,
             "closing the last old tab clears retired cookies and resets browsing state")
     return fresh
 
@@ -422,23 +469,24 @@ def check_clear_browsing_data(gecko, parent, fresh, regular_id, adb):
     print("PASS Clear browsing data removes private cookies and quota-managed origins", flush=True)
     require(site_state(gecko, regular_id) == [None] * 3,
             "Clear browsing data also erases the independent regular audit control through Gecko's global API")
-    require(any(tab["url"] == "about:blank" for tab in gecko.request("root", "listTabs")["tabs"]),
-            "Clear browsing data opens a fresh private tab")
+    adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    wait_for("the fresh private tab", lambda: find_chrome(adb, "New tab search or address") is not None)
+    require(len(gecko_tab_ids(gecko)) == 1, "Clear browsing data returns a fresh native private tab")
 
 
 def run_checks(gecko, adb):
     parent = gecko.parent_console()
     check_runtime(gecko, parent)
 
-    def find_tabs():
+    def find_regular():
         tabs = gecko.request("root", "listTabs")["tabs"]
-        regular = next((tab for tab in tabs if tab["url"] == FIXTURE + "?cat-audit-regular"), None)
-        private = next((tab for tab in tabs if tab["url"] == "about:blank"), None)
-        return (regular, private) if regular and private else None
+        return next((tab for tab in tabs if tab["url"] == FIXTURE + "?cat-audit-regular"), None)
 
-    regular, private = wait_for("regular control and private Cat activity", find_tabs)
-    for tab in (regular, private):
-        gecko.watch(tab)
+    regular = wait_for("the regular control", find_regular)
+    gecko.watch(regular)
+    require(gecko_tab_ids(gecko) == {regular["browserId"]}, "Cat starts with no private Gecko window")
+    private = open_private_site(gecko, adb)
 
     regular_id = regular["browsingContextID"]
     private_id = private["browsingContextID"]
@@ -451,7 +499,6 @@ def run_checks(gecko, adb):
     try:
         require(site_state(gecko, regular_id, "regular") == ["regular"] * 3,
                 "the regular control can write synthetic site state")
-        private_id = gecko.navigate(private, FIXTURE)
         require(site_state(gecko, private_id) == blank, "regular state is hidden from the private session")
         require(site_state(gecko, private_id, "private") == ["private"] * 3,
                 "first-party cookies, localStorage and IndexedDB work in private mode")
@@ -488,19 +535,18 @@ def run_checks(gecko, adb):
                 f"the cleanup probe sees all three stores before closure (cookies and quota origins: {counts})")
 
         adb("shell", "am", "start", "-W", "-f", "0x10008000", "-n", f"{PACKAGE}/dev.cat.browser.MainActivity")
-        _, replacement = wait_for("the reopened activity", find_tabs)
-        replacement_id = replacement["browsingContextID"]
         wait_for("destruction of the previous Gecko browsing context",
                  lambda: tab_closed(gecko, parent, private))
+        require(gecko_tab_ids(gecko) == {regular["browserId"]}, "reopening the activity restores no private Gecko session")
+        wait_for("retired cookies and quota-managed origins to clear",
+                 lambda: stored_origins(gecko, parent, storage_context) == [0, 0])
+        require(True, "Gecko reports no cookies or quota-managed origins for the retired context")
+        replacement = open_private_site(gecko, adb)
+        replacement_id = replacement["browsingContextID"]
         require(replacement_id != private_id and page_tree(gecko, parent, replacement_id)["private"],
                 "reopening Cat replaces its private context in the same Gecko runtime")
         require(page_tree(gecko, parent, replacement_id)["storageContext"] not in ("", storage_context),
                 "the reopened session has a fresh storage context")
-        wait_for("retired cookies and quota-managed origins to clear",
-                 lambda: stored_origins(gecko, parent, storage_context) == [0, 0])
-        require(True, "Gecko reports no cookies or quota-managed origins for the retired context")
-        gecko.watch(replacement)
-        replacement_id = gecko.navigate(replacement, FIXTURE)
         require(site_state(gecko, replacement_id) == blank, "private first-party state is gone after closure")
         for location in frame_locations:
             gecko.navigate(replacement, location)

@@ -52,6 +52,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -420,8 +421,11 @@ private fun LoadProgress(tab: AddressState, colors: GlassColors) {
 private fun Page(tab: BrowserSession, prefs: BrowserPreferencesState, effects: Boolean, colors: GlassColors,
                  onSubmit: (String) -> Boolean, store: BrowserPreferences, showStart: Boolean, tabCount: Int,
                  onSettings: (SettingsSection) -> Unit, modifier: Modifier) {
+    val session = tab.session
+    var usedGeckoView by remember { mutableStateOf(false) }
+    SideEffect { if (session != null) usedGeckoView = true }
     Box(modifier) {
-        AndroidView(
+        if (usedGeckoView || session != null) AndroidView(
             factory = { context ->
                 GeckoView(context).apply {
                     isSaveEnabled = false
@@ -432,10 +436,9 @@ private fun Page(tab: BrowserSession, prefs: BrowserPreferencesState, effects: B
             modifier = Modifier.fillMaxSize(),
             onRelease = { it.releaseSession() },
             update = { view ->
-                // GeckoView updates session visibility when a display detaches or attaches.
-                if (view.session !== tab.session) {
-                    view.releaseSession()
-                    view.setSession(tab.session)
+                // setSession releases the previous display before attaching the new one.
+                if (view.session !== session) {
+                    if (session == null) view.releaseSession() else view.setSession(session)
                 }
                 val accessibility = if (showStart) {
                     View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
