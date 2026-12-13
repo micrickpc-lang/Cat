@@ -1,6 +1,10 @@
 package dev.cat.browser
 
 import android.view.View
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.os.PersistableBundle
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -8,6 +12,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -30,14 +35,18 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.setTextAndSelectAll
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -46,6 +55,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -63,12 +73,17 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -77,40 +92,67 @@ import androidx.compose.ui.viewinterop.AndroidView
 import org.mozilla.geckoview.GeckoView
 
 @Composable
-internal fun BrowserScreen(browser: BrowserTabs, colors: GlassColors, onExit: () -> Unit) {
-    val effects = useGlassEffects()
+internal fun BrowserScreen(browser: BrowserTabs, prefs: BrowserPreferencesState, store: BrowserPreferences,
+                           colors: GlassColors, onExit: () -> Unit) {
+    val effects = useGlassEffects() && !prefs.lightweight
     val focus = LocalFocusManager.current
     val addressFocus = remember { FocusRequester() }
     val selected = browser.selected
+    val context = LocalContext.current
+    var settings by remember { mutableStateOf<SettingsSection?>(null) }
+    var confirmCloseAll by remember { mutableStateOf(false) }
 
-    BackHandler {
+    BackHandler(enabled = settings == null || browser.clearing) {
         when {
+            browser.clearing -> Unit
             selected.canGoBack -> selected.goBack()
             browser.tabs.size > 1 -> browser.closeTab(selected)
             else -> onExit()
         }
     }
+    if (settings != null) {
+        SettingsScreen(settings ?: SettingsSection.Overview, prefs, colors, effects,
+            onNavigate = { settings = it }, store = store, browser = browser)
+        return
+    }
     LaunchedEffect(selected, selected.iconAddress) { selected.requestFavicon() }
+    val submit = { text: String ->
+        !browser.clearing && selected.submit(text, prefs.search.selected.takeIf { prefs.available })
+    }
+    val closeAll = { confirmCloseAll = true }
 
     Column(Modifier.fillMaxSize().background(colors.background).imePadding()) {
-        GlassChrome(colors, effects, Modifier.fillMaxWidth()) {
-            Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(
-                WindowInsetsSides.Top + WindowInsetsSides.Horizontal,
-            ))) {
-                TabStrip(browser, colors, effects, onSelect = { tab ->
-                    focus.clearFocus()
-                    browser.select(tab)
-                }, onClose = { tab ->
-                    if (tab === browser.selected) focus.clearFocus()
+        BrowserChrome(browser.tabs, selected.id, selected, colors, effects, addressFocus, submit,
+            onBack = selected::goBack, onForward = selected::goForward, onReload = selected::reloadOrStop,
+            onSelect = { id -> focus.clearFocus(); browser.tabs.find { it.id == id }?.let(browser::select) },
+            onClose = { id ->
+                browser.tabs.find { it.id == id }?.let { tab ->
+                    if (tab === selected) focus.clearFocus()
                     browser.closeTab(tab)
-                }, onNew = {
-                    focus.clearFocus()
-                    browser.openTab()
-                })
-                NavigationBar(selected, colors, effects, addressFocus)
-                LoadProgress(selected, colors)
-            }
-        }
+                }
+            },
+            onCloseOthers = { id -> focus.clearFocus(); browser.tabs.find { it.id == id }?.let(browser::closeOtherTabs) },
+            onNew = { focus.clearFocus(); browser.openTab() }, onCloseAll = closeAll,
+            onSettings = { focus.clearFocus(); settings = SettingsSection.Overview },
+            onCopy = {
+                val url = selected.location
+                if (url.isNotEmpty()) {
+                    val clip = ClipData.newPlainText("Cat URL", url).apply {
+                        description.extras = PersistableBundle().apply {
+                            putBoolean("android.content.extra.IS_SENSITIVE", true)
+                        }
+                    }
+                    context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(clip)
+                }
+            },
+            onShare = {
+                val url = selected.location
+                if (url.isNotEmpty()) context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, url)
+                }, "Share address"))
+            },
+        )
         selected.message?.let { message ->
             Surface(color = MaterialTheme.colorScheme.errorContainer) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -119,27 +161,57 @@ internal fun BrowserScreen(browser: BrowserTabs, colors: GlassColors, onExit: ()
                 }
             }
         }
-        Page(selected, colors, onAddress = { addressFocus.requestFocus() }, modifier = Modifier
+        Page(selected, prefs, effects, colors, submit, modifier = Modifier
             .fillMaxWidth().weight(1f)
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)))
+    }
+    if (confirmCloseAll) {
+        GlassConfirmation("Close all private tabs?", "Cat will open a fresh tab and discard the current private session.",
+            "Close all tabs", colors, effects, onDismiss = { confirmCloseAll = false }, onConfirm = {
+                confirmCloseAll = false
+                focus.clearFocus()
+                browser.closeAllTabs()
+            })
+    }
+}
+
+@Composable
+internal fun BrowserChrome(
+    tabs: List<TabSummary>, selectedId: Int, address: AddressState, colors: GlassColors, effects: Boolean,
+    focusRequester: FocusRequester, onSubmit: (String) -> Boolean, onBack: () -> Unit,
+    onForward: () -> Unit, onReload: () -> Unit, onSelect: (Int) -> Unit, onClose: (Int) -> Unit,
+    onCloseOthers: (Int) -> Unit, onNew: () -> Unit, onCloseAll: () -> Unit, onSettings: () -> Unit,
+    onCopy: () -> Unit, onShare: () -> Unit, menuInitiallyOpen: Boolean = false,
+) {
+    GlassChrome(colors, effects, Modifier.fillMaxWidth()) {
+        Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(
+            WindowInsetsSides.Top + WindowInsetsSides.Horizontal,
+        ))) {
+            TabStrip(tabs, selectedId, colors, effects, onSelect, onClose, onCloseOthers, onNew, onCloseAll)
+            NavigationBar(address, colors, effects, focusRequester, onSubmit, onBack, onForward, onReload,
+                onSettings, onCopy, onShare, onCloseAll, menuInitiallyOpen)
+            LoadProgress(address, colors)
+        }
     }
 }
 
 @Composable
 private fun TabStrip(
-    browser: BrowserTabs,
+    tabs: List<TabSummary>,
+    selectedId: Int,
     colors: GlassColors,
     effects: Boolean,
-    onSelect: (BrowserSession) -> Unit,
-    onClose: (BrowserSession) -> Unit,
+    onSelect: (Int) -> Unit,
+    onClose: (Int) -> Unit,
+    onCloseOthers: (Int) -> Unit,
     onNew: () -> Unit,
+    onCloseAll: () -> Unit,
 ) {
     val scroll = rememberLazyListState()
-    val selected = browser.selected
-    LaunchedEffect(selected.id) {
-        val index = browser.tabs.indexOf(selected)
+    LaunchedEffect(selectedId) {
+        val index = tabs.indexOfFirst { it.id == selectedId }
         val layout = scroll.layoutInfo
-        val visible = layout.visibleItemsInfo.firstOrNull { it.key == selected.id }
+        val visible = layout.visibleItemsInfo.firstOrNull { it.key == selectedId }
         if (index >= 0 && (visible == null || visible.offset < layout.viewportStartOffset ||
                 visible.offset + visible.size > layout.viewportEndOffset)) {
             scroll.animateScrollToItem(index)
@@ -153,8 +225,9 @@ private fun TabStrip(
             contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            items(browser.tabs, key = { it.id }) { tab ->
-                TabChip(tab, tab === selected, colors, effects, onSelect, onClose, Modifier.animateItem(
+            items(tabs, key = { it.id }) { tab ->
+                TabChip(tab, tab.id == selectedId, colors, effects, onSelect, onClose, onCloseOthers, onCloseAll,
+                    tabs.size > 1, Modifier.animateItem(
                     fadeInSpec = spring(stiffness = Spring.StiffnessMedium),
                     placementSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy,
                         stiffness = Spring.StiffnessMediumLow),
@@ -173,16 +246,23 @@ private fun TabStrip(
 
 @Composable
 private fun TabChip(
-    tab: BrowserSession,
+    tab: TabSummary,
     selected: Boolean,
     colors: GlassColors,
     effects: Boolean,
-    onSelect: (BrowserSession) -> Unit,
-    onClose: (BrowserSession) -> Unit,
+    onSelect: (Int) -> Unit,
+    onClose: (Int) -> Unit,
+    onCloseOthers: (Int) -> Unit,
+    onCloseAll: () -> Unit,
+    hasOtherTabs: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    val haptic = LocalHapticFeedback.current
+    var showActions by remember { mutableStateOf(false) }
+    val deformation = animateFloatAsState(if (pressed) .976f else 1f, spring(stiffness = Spring.StiffnessMedium),
+        label = "tab press")
     val energy = animateFloatAsState(
         targetValue = if (pressed) 1f else if (selected) .83f else .10f,
         animationSpec = spring(dampingRatio = .8f, stiffness = Spring.StiffnessMedium),
@@ -190,88 +270,137 @@ private fun TabChip(
     )
     val title = tab.displayTitle
     val icon = tab.favicon
-    Row(modifier.width(152.dp).height(48.dp)
-        .clip(RoundedCornerShape(15.dp))
-        .glassPanel(colors, effects, energy, radiusDp = 15)
-        .selectable(selected, interactionSource = interaction, indication = null, role = Role.Tab) { onSelect(tab) }
-        .semantics { contentDescription = "Tab: $title" }
-        .padding(start = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
-    ) {
-        if (icon == null) {
-            BrowserGlyph(Glyph.Site, if (selected) colors.accent else colors.muted, Modifier.size(17.dp))
-        } else {
-            Image(remember(icon) { icon.asImageBitmap() }, contentDescription = null,
-                modifier = Modifier.size(17.dp).clip(RoundedCornerShape(4.dp)))
+    Box(modifier.width(152.dp)) {
+        Row(Modifier.fillMaxWidth().height(48.dp)
+            .graphicsLayer {
+                scaleX = deformation.value
+                scaleY = deformation.value
+            }
+            .clip(RoundedCornerShape(15.dp))
+            .glassPanel(colors, effects, energy, radiusDp = 15)
+            .combinedClickable(interactionSource = interaction, indication = null, role = Role.Tab,
+                hapticFeedbackEnabled = false, onLongClickLabel = "Tab actions",
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    showActions = true
+                },
+                onClick = { onSelect(tab.id) })
+            .semantics {
+                contentDescription = "Tab: $title"
+                this.selected = selected
+            }
+            .padding(start = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            if (icon == null) {
+                BrowserGlyph(Glyph.Site, if (selected) colors.accent else colors.muted, Modifier.size(17.dp))
+            } else {
+                Image(remember(icon) { icon.asImageBitmap() }, contentDescription = null,
+                    modifier = Modifier.size(17.dp).clip(RoundedCornerShape(4.dp)))
+            }
+            Text(title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.labelLarge, color = if (selected) colors.ink else colors.muted)
+            ActionIcon(Glyph.Close, "Close tab: $title", colors, onClick = { onClose(tab.id) })
         }
-        Text(title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-            style = MaterialTheme.typography.labelLarge, color = if (selected) colors.ink else colors.muted)
-        ActionIcon(Glyph.Close, "Close tab: $title", colors, onClick = { onClose(tab) })
+        GlassMenu(showActions, { showActions = false }, colors, effects) {
+            MenuAction("Close tab") { showActions = false; onClose(tab.id) }
+            MenuAction("Close other tabs", hasOtherTabs) { showActions = false; onCloseOthers(tab.id) }
+            MenuAction("Close all tabs") { showActions = false; onCloseAll() }
+        }
     }
 }
 
 @Composable
-private fun NavigationBar(tab: BrowserSession, colors: GlassColors, effects: Boolean, requester: FocusRequester) {
+private fun NavigationBar(tab: AddressState, colors: GlassColors, effects: Boolean, requester: FocusRequester,
+                          onSubmit: (String) -> Boolean, onBack: () -> Unit, onForward: () -> Unit, onReload: () -> Unit,
+                          onSettings: () -> Unit, onCopy: () -> Unit, onShare: () -> Unit, onCloseAll: () -> Unit,
+                          menuInitiallyOpen: Boolean) {
     val focus = LocalFocusManager.current
     var editing by remember(tab) { mutableStateOf(false) }
-    var draft by remember(tab) { mutableStateOf("") }
+    val draft = remember(tab) { TextFieldState() }
+    LaunchedEffect(tab.location, editing) {
+        if (!editing) {
+            draft.edit { replace(0, length, tab.location) }
+        }
+    }
     val loading by remember(tab) { derivedStateOf { tab.progress != null } }
-    val submit = { if (tab.load(if (editing) draft else tab.location)) focus.clearFocus() }
+    var showMenu by remember { mutableStateOf(menuInitiallyOpen) }
+    BackHandler(enabled = editing && !showMenu) { focus.clearFocus() }
+    val submit = { if (onSubmit(if (editing) draft.text.toString() else tab.location)) focus.clearFocus() }
     val energy = animateFloatAsState(if (editing) 1f else .36f, spring(stiffness = Spring.StiffnessMedium),
         label = "address reflection")
     Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 6.dp, bottom = 5.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        ActionIcon(Glyph.Back, "Back", colors, tab.canGoBack) { focus.clearFocus(); tab.goBack() }
-        ActionIcon(Glyph.Forward, "Forward", colors, tab.canGoForward) { focus.clearFocus(); tab.goForward() }
+        if (!editing) {
+            ActionIcon(Glyph.Back, "Back", colors, tab.canGoBack, onBack)
+            ActionIcon(Glyph.Forward, "Forward", colors, tab.canGoForward, onForward)
+        }
         Row(Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(24.dp))
             .glassPanel(colors, effects, energy, radiusDp = 24, opaque = true).padding(start = 13.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            BrowserGlyph(Glyph.Site, colors.muted, Modifier.size(18.dp))
+            val secure = !editing && tab.secureConnection
+            BrowserGlyph(if (secure) Glyph.Lock else Glyph.Site, if (secure) colors.accent else colors.muted,
+                Modifier.size(18.dp).semantics {
+                    contentDescription = if (secure) "Verified HTTPS connection" else "Site address"
+                })
             BasicTextField(
-                value = if (editing) draft else tab.location,
-                onValueChange = { draft = it },
+                state = draft,
                 modifier = Modifier.weight(1f).focusRequester(requester).onFocusChanged { state ->
                     if (state.isFocused != editing) {
                         editing = state.isFocused
-                        draft = if (editing) tab.location else ""
+                        if (editing) draft.setTextAndSelectAll(tab.location)
                     }
                 }.semantics { contentDescription = "HTTPS address" },
                 textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.ink),
                 cursorBrush = SolidColor(colors.accent),
-                singleLine = true,
+                lineLimits = TextFieldLineLimits.SingleLine,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go,
                     autoCorrectEnabled = false),
-                keyboardActions = KeyboardActions(onGo = { submit() }),
-                decorationBox = { input ->
+                onKeyboardAction = { submit() },
+                decorator = { input ->
                     Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 14.dp),
                         contentAlignment = Alignment.CenterStart) {
-                        if ((if (editing) draft else tab.location).isEmpty()) {
-                            Text("Enter HTTPS address", color = colors.muted, maxLines = 1,
+                        if (draft.text.isEmpty()) {
+                            Text("Address or search", color = colors.muted, maxLines = 1,
                                 overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
                         }
                         input()
                     }
                 },
             )
-            if (editing) ActionIcon(Glyph.Forward, "Open address", colors, draft.isNotBlank(), onClick = submit)
+            if (editing && draft.text.isNotEmpty()) ActionIcon(Glyph.Close, "Clear address", colors, onClick = draft::clearText)
+            if (editing) ActionIcon(Glyph.Forward, "Open address", colors, draft.text.isNotBlank(), onClick = submit)
         }
-        ActionIcon(if (loading) Glyph.Stop else Glyph.Reload, if (loading) "Stop loading" else "Reload", colors,
-            loading || tab.location.isNotEmpty(), onClick = tab::reloadOrStop)
+        if (!editing) ActionIcon(if (loading) Glyph.Stop else Glyph.Reload, if (loading) "Stop loading" else "Reload", colors,
+            loading || tab.location.isNotEmpty(), onClick = onReload)
+        Box {
+            ActionIcon(Glyph.Menu, "Browser menu", colors) { focus.clearFocus(); showMenu = true }
+            GlassMenu(showMenu, { showMenu = false }, colors, effects) {
+                MenuAction("Copy current URL", tab.location.isNotEmpty()) { showMenu = false; onCopy() }
+                MenuAction("Share current URL", tab.location.isNotEmpty()) { showMenu = false; onShare() }
+                MenuAction("Close all tabs") { showMenu = false; onCloseAll() }
+                MenuAction("Settings") { showMenu = false; onSettings() }
+            }
+        }
     }
 }
 
 @Composable
-private fun LoadProgress(tab: BrowserSession, colors: GlassColors) {
+private fun LoadProgress(tab: AddressState, colors: GlassColors) {
+    val progress = tab.progress
+    val fill = animateFloatAsState((progress ?: 0).coerceIn(0, 100) / 100f,
+        spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium), label = "load progress")
     Box(Modifier.fillMaxWidth().height(2.dp).background(colors.ink.copy(alpha = .09f))) {
-        tab.progress?.let { progress ->
-            Box(Modifier.fillMaxWidth(progress.coerceIn(2, 100) / 100f).height(2.dp).background(colors.accent))
+        if (progress != null) {
+            Canvas(Modifier.matchParentSize()) { drawRect(colors.accent, size = Size(size.width * fill.value, size.height)) }
         }
     }
 }
 
 @Composable
-private fun Page(tab: BrowserSession, colors: GlassColors, onAddress: () -> Unit, modifier: Modifier) {
+private fun Page(tab: BrowserSession, prefs: BrowserPreferencesState, effects: Boolean, colors: GlassColors,
+                 onSubmit: (String) -> Boolean, modifier: Modifier) {
     val showStart by remember(tab) { derivedStateOf { tab.location.isEmpty() && tab.progress == null } }
     Box(modifier) {
         AndroidView(
@@ -297,21 +426,15 @@ private fun Page(tab: BrowserSession, colors: GlassColors, onAddress: () -> Unit
             },
         )
         if (showStart) {
-            Column(Modifier.fillMaxSize().background(colors.background),
-                verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                BrowserGlyph(Glyph.Shield, colors.accent, Modifier.size(38.dp))
-                Text("New private tab", Modifier.padding(top = 12.dp), color = colors.ink,
-                    style = MaterialTheme.typography.headlineSmall)
-                TextButton(onClick = onAddress) { Text("Enter address") }
-            }
+            NewTabPage(prefs, colors, effects, onSubmit)
         }
     }
 }
 
-private enum class Glyph { Back, Forward, Reload, Stop, Plus, Close, Site, Shield }
+internal enum class Glyph { Back, Forward, Reload, Stop, Plus, Close, Site, Shield, Menu, Lock, Cat }
 
 @Composable
-private fun ActionIcon(glyph: Glyph, label: String, colors: GlassColors, enabled: Boolean = true, onClick: () -> Unit) {
+internal fun ActionIcon(glyph: Glyph, label: String, colors: GlassColors, enabled: Boolean = true, onClick: () -> Unit) {
     IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(48.dp).semantics {
         contentDescription = label
     }, colors = IconButtonDefaults.iconButtonColors(contentColor = colors.ink,
@@ -321,7 +444,7 @@ private fun ActionIcon(glyph: Glyph, label: String, colors: GlassColors, enabled
 }
 
 @Composable
-private fun BrowserGlyph(glyph: Glyph, color: Color, modifier: Modifier = Modifier) {
+internal fun BrowserGlyph(glyph: Glyph, color: Color, modifier: Modifier = Modifier) {
     Canvas(modifier) {
         scale(size.width / 24f, size.height / 24f, pivot = Offset.Zero) {
             val stroke = Stroke(width = 1.8f, cap = StrokeCap.Round, join = StrokeJoin.Round)
@@ -343,6 +466,22 @@ private fun BrowserGlyph(glyph: Glyph, color: Color, modifier: Modifier = Modifi
                     androidx.compose.ui.geometry.CornerRadius(2f), style = stroke)
                 Glyph.Plus -> { path(12f to 4f, 12f to 20f); path(4f to 12f, 20f to 12f) }
                 Glyph.Close -> { path(7f to 7f, 17f to 17f); path(17f to 7f, 7f to 17f) }
+                Glyph.Menu -> repeat(3) { drawCircle(color, 1.45f, Offset(5f + it * 7f, 12f)) }
+                Glyph.Lock -> {
+                    drawArc(color, 180f, 180f, false, Offset(8f, 3f), Size(8f, 10f), style = stroke)
+                    drawRoundRect(color, Offset(6f, 10f), Size(12f, 10f),
+                        androidx.compose.ui.geometry.CornerRadius(2f), style = stroke)
+                    drawCircle(color, 1f, Offset(12f, 15f))
+                }
+                Glyph.Cat -> {
+                    val cat = Path().apply {
+                        moveTo(4f, 13f); lineTo(4f, 4f); lineTo(9f, 8f); quadraticTo(12f, 7f, 15f, 8f)
+                        lineTo(20f, 4f); lineTo(20f, 13f); cubicTo(20f, 22f, 4f, 22f, 4f, 13f)
+                    }
+                    drawPath(cat, color, style = stroke)
+                    drawCircle(color, 1f, Offset(9f, 13f)); drawCircle(color, 1f, Offset(15f, 13f))
+                    path(11f to 16f, 12f to 16.7f, 13f to 16f)
+                }
                 Glyph.Site -> {
                     drawCircle(color, 8.5f, Offset(12f, 12f), style = stroke)
                     drawOval(color, Offset(8f, 3.5f), Size(8f, 17f), style = stroke)
@@ -356,4 +495,18 @@ private fun BrowserGlyph(glyph: Glyph, color: Color, modifier: Modifier = Modifi
             }
         }
     }
+}
+
+@Composable
+private fun GlassMenu(expanded: Boolean, onDismiss: () -> Unit, colors: GlassColors, effects: Boolean,
+                      content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+    val energy = remember { mutableFloatStateOf(.9f) }
+    DropdownMenu(expanded, onDismiss, shape = RoundedCornerShape(24.dp), containerColor = colors.panel,
+        modifier = Modifier.glassPanel(colors, effects, energy, radiusDp = 24, opaque = true),
+        tonalElevation = 0.dp, shadowElevation = 10.dp, content = content)
+}
+
+@Composable
+private fun MenuAction(label: String, enabled: Boolean = true, onClick: () -> Unit) {
+    DropdownMenuItem(text = { Text(label) }, onClick = onClick, enabled = enabled)
 }

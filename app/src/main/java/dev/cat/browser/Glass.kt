@@ -8,11 +8,18 @@ import android.graphics.Shader
 import android.os.Build
 import android.os.PowerManager
 import androidx.annotation.RequiresApi
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
@@ -50,6 +57,20 @@ internal data class GlassColors(
             GlassColors(Color(0xFFECF3F4), Color(0xFFF8FBFC), Color(0xFF182834), Color(0xFF425668),
                 Color(0xFF14685E), Color(0xFFBDDFE8), Color(0xFFD8DCEC))
         }
+    }
+}
+
+@Composable
+internal fun BrowserTheme(dark: Boolean, content: @Composable (GlassColors) -> Unit) {
+    val palette = remember(dark) { GlassColors.forTheme(dark) }
+    val reflection by animateColorAsState(palette.reflection, spring(stiffness = Spring.StiffnessLow), label = "reflection")
+    val shadow by animateColorAsState(palette.shadow, spring(stiffness = Spring.StiffnessLow), label = "tint")
+    val scheme = remember(palette, dark) {
+        if (dark) darkColorScheme(primary = palette.accent, surface = palette.background, onSurface = palette.ink)
+        else lightColorScheme(primary = palette.accent, surface = palette.background, onSurface = palette.ink)
+    }
+    MaterialTheme(colorScheme = scheme) {
+        content(palette.copy(reflection = reflection, shadow = shadow))
     }
 }
 

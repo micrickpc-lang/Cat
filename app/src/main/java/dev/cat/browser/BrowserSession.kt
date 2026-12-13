@@ -14,27 +14,43 @@ import org.mozilla.geckoview.GeckoSession.PermissionDelegate.ContentPermission
 import org.mozilla.geckoview.WebRequestError
 import java.net.URI
 
+internal interface TabSummary {
+    val id: Int
+    val displayTitle: String
+    val favicon: Bitmap?
+}
+
+internal interface AddressState {
+    val location: String
+    val canGoBack: Boolean
+    val canGoForward: Boolean
+    val progress: Int?
+    val secureConnection: Boolean
+}
+
 @Stable
-internal class BrowserSession(private val runtime: GeckoRuntime, val id: Int) {
+internal class BrowserSession(private val runtime: GeckoRuntime, override val id: Int) : TabSummary, AddressState {
     private var closed = false
     private var title by mutableStateOf("")
     private var attemptedIcon: String? = null
     var iconAddress by mutableStateOf<String?>(null)
         private set
-    var favicon by mutableStateOf<Bitmap?>(null)
+    override var favicon by mutableStateOf<Bitmap?>(null)
         private set
-    var location by mutableStateOf("")
+    override var location by mutableStateOf("")
         private set
     var message by mutableStateOf<String?>(null)
         private set
-    var canGoBack by mutableStateOf(false)
+    override var canGoBack by mutableStateOf(false)
         private set
-    var canGoForward by mutableStateOf(false)
+    override var canGoForward by mutableStateOf(false)
         private set
-    var progress by mutableStateOf<Int?>(null)
+    override var progress by mutableStateOf<Int?>(null)
         private set
+    private var verifiedOrigin by mutableStateOf<String?>(null)
+    override val secureConnection: Boolean get() = verifiedOrigin != null && verifiedOrigin == originOf(location)
     val host: String get() = if (location.isEmpty()) "" else URI.create(location).host.orEmpty()
-    val displayTitle: String get() = title.ifBlank { host.ifBlank { "New tab" } }
+    override val displayTitle: String get() = title.ifBlank { host.ifBlank { "New tab" } }
     var session by mutableStateOf(openPrivateSession())
         private set
 
@@ -83,6 +99,7 @@ internal class BrowserSession(private val runtime: GeckoRuntime, val id: Int) {
                 error: WebRequestError,
             ): GeckoResult<String>? {
                 progress = null
+                verifiedOrigin = null
                 message = when {
                     error.code == WebRequestError.ERROR_HTTPS_ONLY -> "A secure connection is required."
                     error.category == WebRequestError.ERROR_CATEGORY_SECURITY -> "The secure connection failed."
@@ -96,6 +113,7 @@ internal class BrowserSession(private val runtime: GeckoRuntime, val id: Int) {
             override fun onPageStart(session: GeckoSession, url: String) {
                 message = null
                 title = ""
+                verifiedOrigin = null
                 iconAddress = null
                 progress = 0
             }
@@ -107,6 +125,15 @@ internal class BrowserSession(private val runtime: GeckoRuntime, val id: Int) {
             override fun onPageStop(session: GeckoSession, success: Boolean) {
                 progress = null
                 if (success) iconAddress = SiteIcons.addressFor(location)
+            }
+
+            override fun onSecurityChange(session: GeckoSession, securityInfo: GeckoSession.ProgressDelegate.SecurityInformation) {
+                val info = securityInfo
+                verifiedOrigin = if (info.isSecure && !info.isException &&
+                    info.mixedModeActive != GeckoSession.ProgressDelegate.SecurityInformation.CONTENT_LOADED &&
+                    info.mixedModePassive != GeckoSession.ProgressDelegate.SecurityInformation.CONTENT_LOADED) {
+                    originOf(info.origin.orEmpty())
+                } else null
             }
         }
         session.permissionDelegate = object : GeckoSession.PermissionDelegate {
@@ -128,7 +155,23 @@ internal class BrowserSession(private val runtime: GeckoRuntime, val id: Int) {
         return session
     }
 
-    fun load(input: String): Boolean {
+    fun submit(input: String, engine: SearchEngine?): Boolean {
+        val url = when (val inputType = parseAddressInput(input)) {
+            is AddressSubmission.Navigate -> inputType.url
+            is AddressSubmission.Search -> engine?.searchUrl(inputType.query) ?: run {
+                message = "Search preferences are unavailable. You can still enter an HTTPS address."
+                return false
+            }
+            AddressSubmission.Rejected -> {
+                message = "Enter a valid HTTPS address."
+                return false
+            }
+            AddressSubmission.Empty -> return false
+        }
+        return load(url)
+    }
+
+    private fun load(input: String): Boolean {
         if (closed) return false
         val address = HttpsAddress.fromInput(input)
         if (address == null) {
@@ -137,6 +180,7 @@ internal class BrowserSession(private val runtime: GeckoRuntime, val id: Int) {
         }
         if (!session.isOpen) session = openPrivateSession()
         message = null
+        verifiedOrigin = null
         session.loadUri(address)
         return true
     }
@@ -193,6 +237,7 @@ internal class BrowserSession(private val runtime: GeckoRuntime, val id: Int) {
         if (exited !== session) return
         location = ""
         title = ""
+        verifiedOrigin = null
         favicon = null
         attemptedIcon = null
         iconAddress = null
@@ -200,5 +245,12 @@ internal class BrowserSession(private val runtime: GeckoRuntime, val id: Int) {
         canGoForward = false
         progress = null
         message = "The web process closed. Enter an address to start again."
+    }
+
+    private fun originOf(value: String): String? {
+        if (!HttpsAddress.permitsNavigation(value)) return null
+        val url = URI.create(value)
+        val port = if (url.port == -1) 443 else url.port
+        return "${url.host.lowercase()}:$port"
     }
 }
