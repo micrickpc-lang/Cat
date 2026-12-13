@@ -2,7 +2,9 @@
 
 Cat is an Android browser with native Compose tabs and GeckoView `162.0.20261204170453`. Each private tab has its own site storage. Enter an HTTPS address, hostname, or search query. Cat opens a local new-tab page and uses Google for searches by default. You can select another provider, add a custom HTTPS search template, change the theme, and clear site data in **Browser menu → Settings**. Sites can still see your public IP address, correlate sign-ins, and collect fingerprinting signals.
 
-[Cat 0.3.0 verification, screenshots, and GrapheneOS procedure](docs/cat-0.3.md) · [Milestone 2](docs/milestone-2.md) · [Privacy audit](docs/privacy-audit.md) · [EFF comparison](docs/eff-comparison.md)
+[Cat 0.4.0 verification, screenshots, and GrapheneOS procedure](docs/cat-0.4.md) · [Cat 0.3.0](docs/cat-0.3.md) · [Privacy audit](docs/privacy-audit.md) · [EFF comparison](docs/eff-comparison.md)
+
+In **Settings → Appearance**, choose a browser theme, a separate website color preference, and English or Russian for the interface. In **Settings → Performance**, switch between Liquid Glass and solid surfaces. The new-tab shortcuts are local and optional. Press and hold a shortcut to remove it.
 
 ## Build and run on Windows
 
