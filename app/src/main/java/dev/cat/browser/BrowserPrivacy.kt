@@ -25,6 +25,14 @@ internal object BrowserPrivacy {
         }
     }
 
+    fun applyWebsiteAppearance(appearance: Appearance) {
+        runtime?.settings?.setPreferredColorScheme(when (appearance) {
+            Appearance.System -> GeckoRuntimeSettings.COLOR_SCHEME_SYSTEM
+            Appearance.Light -> GeckoRuntimeSettings.COLOR_SCHEME_LIGHT
+            Appearance.Dark -> GeckoRuntimeSettings.COLOR_SCHEME_DARK
+        })
+    }
+
     // Called on the main thread. GeckoView supports one runtime per process.
     fun runtime(context: Context): GeckoRuntime {
         runtime?.let { return it }

@@ -39,7 +39,7 @@ internal class BrowserSession(private val runtime: GeckoRuntime, override val id
         private set
     override var location by mutableStateOf("")
         private set
-    var message by mutableStateOf<String?>(null)
+    var message by mutableStateOf<Int?>(null)
         private set
     override var canGoBack by mutableStateOf(false)
         private set
@@ -50,7 +50,7 @@ internal class BrowserSession(private val runtime: GeckoRuntime, override val id
     private var verifiedOrigin by mutableStateOf<String?>(null)
     override val secureConnection: Boolean get() = verifiedOrigin != null && verifiedOrigin == originOf(location)
     val host: String get() = if (location.isEmpty()) "" else URI.create(location).host.orEmpty()
-    override val displayTitle: String get() = title.ifBlank { host.ifBlank { "New tab" } }
+    override val displayTitle: String get() = title.ifBlank { host }
     var session by mutableStateOf(openPrivateSession())
         private set
 
@@ -62,11 +62,11 @@ internal class BrowserSession(private val runtime: GeckoRuntime, override val id
                 request: NavigationDelegate.LoadRequest,
             ): GeckoResult<AllowOrDeny> {
                 if (!HttpsAddress.permitsNavigation(request.uri)) {
-                    message = "Cat blocked a navigation outside HTTPS."
+                    message = R.string.blocked_non_https
                     return GeckoResult.deny()
                 }
                 if (request.target == NavigationDelegate.TARGET_WINDOW_NEW) {
-                    if (request.hasUserGesture) message = "This link asked to open a new window."
+                    if (request.hasUserGesture) message = R.string.new_window_blocked
                     return GeckoResult.deny()
                 }
                 return GeckoResult.allow()
@@ -101,10 +101,10 @@ internal class BrowserSession(private val runtime: GeckoRuntime, override val id
                 progress = null
                 verifiedOrigin = null
                 message = when {
-                    error.code == WebRequestError.ERROR_HTTPS_ONLY -> "A secure connection is required."
-                    error.category == WebRequestError.ERROR_CATEGORY_SECURITY -> "The secure connection failed."
-                    error.category == WebRequestError.ERROR_CATEGORY_SAFEBROWSING -> "Safe Browsing blocked this page."
-                    else -> "The page could not be loaded."
+                    error.code == WebRequestError.ERROR_HTTPS_ONLY -> R.string.secure_required
+                    error.category == WebRequestError.ERROR_CATEGORY_SECURITY -> R.string.secure_error
+                    error.category == WebRequestError.ERROR_CATEGORY_SAFEBROWSING -> R.string.safe_browsing_error
+                    else -> R.string.load_error
                 }
                 return null
             }
@@ -159,11 +159,11 @@ internal class BrowserSession(private val runtime: GeckoRuntime, override val id
         val url = when (val inputType = parseAddressInput(input)) {
             is AddressSubmission.Navigate -> inputType.url
             is AddressSubmission.Search -> engine?.searchUrl(inputType.query) ?: run {
-                message = "Search preferences are unavailable. You can still enter an HTTPS address."
+                message = R.string.search_unavailable
                 return false
             }
             AddressSubmission.Rejected -> {
-                message = "Enter a valid HTTPS address."
+                message = R.string.invalid_https
                 return false
             }
             AddressSubmission.Empty -> return false
@@ -175,7 +175,7 @@ internal class BrowserSession(private val runtime: GeckoRuntime, override val id
         if (closed) return false
         val address = HttpsAddress.fromInput(input)
         if (address == null) {
-            message = "Enter a valid HTTPS address."
+            message = R.string.invalid_https
             return false
         }
         if (!session.isOpen) session = openPrivateSession()
@@ -244,7 +244,7 @@ internal class BrowserSession(private val runtime: GeckoRuntime, override val id
         canGoBack = false
         canGoForward = false
         progress = null
-        message = "The web process closed. Enter an address to start again."
+        message = R.string.web_process_closed
     }
 
     private fun originOf(value: String): String? {

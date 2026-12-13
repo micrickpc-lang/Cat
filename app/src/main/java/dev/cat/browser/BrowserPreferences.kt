@@ -1,6 +1,7 @@
 package dev.cat.browser
 
 import android.content.Context
+import androidx.annotation.StringRes
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -17,12 +18,39 @@ import java.util.UUID
 
 private val Context.catPreferences by preferencesDataStore("cat_preferences")
 
-internal enum class Appearance(val label: String) { System("Follow system"), Light("Light"), Dark("Dark") }
+internal enum class Appearance(@StringRes val label: Int) {
+    System(R.string.follow_system), Light(R.string.light), Dark(R.string.dark);
+
+    fun dark(systemDark: Boolean): Boolean = when (this) {
+        System -> systemDark
+        Light -> false
+        Dark -> true
+    }
+}
+
+internal enum class WebsiteAppearance(@StringRes val label: Int) {
+    Browser(R.string.follow_browser), System(R.string.follow_system),
+    Light(R.string.always_light), Dark(R.string.always_dark);
+
+    fun resolve(browserDark: Boolean): Appearance = when (this) {
+        Browser -> if (browserDark) Appearance.Dark else Appearance.Light
+        System -> Appearance.System
+        Light -> Appearance.Light
+        Dark -> Appearance.Dark
+    }
+}
+
+internal enum class AppLanguage(@StringRes val label: Int, val tag: String?) {
+    System(R.string.follow_system, null), English(R.string.english, "en"), Russian(R.string.russian, "ru")
+}
 
 internal data class BrowserPreferencesState(
     val search: SearchConfiguration = SearchConfiguration(),
     val appearance: Appearance = Appearance.System,
+    val websiteAppearance: WebsiteAppearance = WebsiteAppearance.Browser,
+    val language: AppLanguage = AppLanguage.System,
     val lightweight: Boolean = false,
+    val shortcuts: List<SiteShortcut> = SiteShortcut.defaults,
     val available: Boolean = true,
 )
 
@@ -64,6 +92,52 @@ internal class BrowserPreferences(private val data: DataStore<Preferences>) {
         data.edit { it[lightweight] = enabled }
     }
 
+    suspend fun setWebsiteAppearance(mode: WebsiteAppearance) {
+        data.edit { it[websiteAppearance] = mode.name }
+    }
+
+    suspend fun setLanguage(mode: AppLanguage) {
+        data.edit { it[language] = mode.name }
+    }
+
+    suspend fun addShortcut(name: String, address: String) {
+        val shortcut = checkNotNull(SiteShortcut.custom(name, address))
+        updateShortcuts { current ->
+            if (current.size < SiteShortcut.limit && current.none { it.url == shortcut.url }) current + shortcut
+            else current
+        }
+    }
+
+    suspend fun removeShortcut(url: String) {
+        updateShortcuts { current -> current.filterNot { it.url == url } }
+    }
+
+    private suspend fun updateShortcuts(change: (List<SiteShortcut>) -> List<SiteShortcut>) {
+        data.edit { prefs ->
+            prefs[shortcuts] = JSONArray().apply {
+                for (shortcut in change(readShortcuts(prefs))) put(JSONObject().apply {
+                    put("name", shortcut.name)
+                    put("url", shortcut.url)
+                })
+            }.toString()
+        }
+    }
+
+    private fun readShortcuts(prefs: Preferences): List<SiteShortcut> {
+        val stored = prefs[shortcuts] ?: return SiteShortcut.defaults
+        return try {
+            val array = JSONArray(stored)
+            buildList {
+                for (index in 0 until minOf(array.length(), SiteShortcut.limit)) {
+                    val json = array.optJSONObject(index) ?: continue
+                    SiteShortcut.custom(json.optString("name"), json.optString("url"))?.let(::add)
+                }
+            }
+        } catch (_: org.json.JSONException) {
+            SiteShortcut.defaults
+        }
+    }
+
     private suspend fun updateSearch(change: (SearchConfiguration) -> SearchConfiguration) {
         data.edit { prefs ->
             val search = change(read(prefs).search)
@@ -96,7 +170,11 @@ internal class BrowserPreferences(private val data: DataStore<Preferences>) {
         return BrowserPreferencesState(
             search = SearchConfiguration(prefs[selected] ?: SearchEngine.default.id, custom),
             appearance = Appearance.entries.find { it.name == prefs[appearance] } ?: Appearance.System,
+            websiteAppearance = WebsiteAppearance.entries.find { it.name == prefs[websiteAppearance] }
+                ?: WebsiteAppearance.Browser,
+            language = AppLanguage.entries.find { it.name == prefs[language] } ?: AppLanguage.System,
             lightweight = prefs[lightweight] ?: false,
+            shortcuts = readShortcuts(prefs),
         )
     }
 
@@ -104,6 +182,9 @@ internal class BrowserPreferences(private val data: DataStore<Preferences>) {
         val selected = stringPreferencesKey("search_engine")
         val engines = stringPreferencesKey("custom_search_engines")
         val appearance = stringPreferencesKey("appearance")
+        val websiteAppearance = stringPreferencesKey("website_appearance")
+        val language = stringPreferencesKey("app_language")
         val lightweight = booleanPreferencesKey("lightweight_glass")
+        val shortcuts = stringPreferencesKey("shortcut_sites")
     }
 }
