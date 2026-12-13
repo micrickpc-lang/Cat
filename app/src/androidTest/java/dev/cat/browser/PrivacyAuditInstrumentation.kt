@@ -31,6 +31,7 @@ class PrivacyAuditInstrumentation : Instrumentation() {
         check(targetContext.packageName == "dev.cat.browser.audit")
         checkAndroidPolicy()
         checkPreferences()
+        runBlocking { BrowserPreferences(targetContext).setLanguage(AppLanguage.English) }
         val activity = startActivitySync(
             Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         )
@@ -63,13 +64,20 @@ class PrivacyAuditInstrumentation : Instrumentation() {
                 val defaults = store.state.first()
                 check(defaults.appearance == Appearance.System && defaults.search.selected.id == "google")
                 store.setAppearance(Appearance.Dark)
+                store.setWebsiteAppearance(WebsiteAppearance.Light)
+                store.setLanguage(AppLanguage.Russian)
                 store.setLightweight(true)
+                store.addShortcut("Audit shortcut", "https://example.net/")
                 store.saveEngine(null, "Audit search", template)
                 store.state.first().search.custom.single().id.also { store.selectEngine(it) }
             }
             withPreferences(file) { store ->
                 val saved = store.state.first()
                 check(saved.appearance == Appearance.Dark && saved.lightweight)
+                check(saved.websiteAppearance == WebsiteAppearance.Light && saved.language == AppLanguage.Russian)
+                check(saved.shortcuts.last() == SiteShortcut("Audit shortcut", "https://example.net/"))
+                store.removeShortcut("https://example.net/")
+                check(store.state.first().shortcuts == SiteShortcut.defaults)
                 check(saved.search.selected == SearchEngine(id, "Audit search", template))
                 store.saveEngine(id, "Edited search", template)
                 check(store.state.first().search.selected.name == "Edited search")
