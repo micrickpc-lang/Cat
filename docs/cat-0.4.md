@@ -37,7 +37,7 @@ The language selector supports **Follow system**, **English**, and **Русск�
 
 ## Privacy verification
 
-On 13 December 2026, the Windows build produced debug, release, and audit APKs. Lint passed for all three variants with warnings. All 11 JVM tests passed. The audit runner exercises DataStore persistence for theme, website appearance, Russian, custom search engines, and shortcut edits.
+On 13 December 2026, the Windows build produced debug, release, and audit APKs. Lint passed for all three variants with warnings. All 11 JVM tests and 51 emulator privacy checks passed. The audit runner exercises DataStore persistence for theme, website appearance, Russian, custom search engines, and shortcut edits. The signed release separately rejected a typed HTTP address and an expired certificate. It also added, opened, and removed a native HTTPS shortcut through the interface.
 
 The emulator audit observed the live strict-content list, GPC, fingerprinting preference and device buckets, isolated content processes and UIDs, partitioned cross-site storage, private tab cleanup, and the application-wide Clear browsing data action. The prior [EFF comparison](eff-comparison.md) and [engine audit](privacy-audit.md) document the tracker results and broader threat model. The settings and optical redesign add no background requests. Only explicitly opening a shortcut visits its site.
 
