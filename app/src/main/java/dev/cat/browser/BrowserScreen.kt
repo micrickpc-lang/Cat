@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,6 +32,8 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
@@ -134,7 +137,7 @@ internal fun BrowserScreen(browser: BrowserTabs, prefs: BrowserPreferencesState,
                 onSelect = { id -> focus.clearFocus(); browser.tabs.find { it.id == id }?.let(browser::select) },
                 onClose = { id ->
                     browser.tabs.find { it.id == id }?.let { tab ->
-                        if (tab === selected) focus.clearFocus()
+                        if (tab === browser.selected) focus.clearFocus()
                         browser.closeTab(tab)
                     }
                 },
@@ -172,7 +175,8 @@ internal fun BrowserScreen(browser: BrowserTabs, prefs: BrowserPreferencesState,
             Page(selected, prefs, effects, colors, submit, store, startPage, browser.tabs.size,
                 onSettings = { focus.clearFocus(); settings = it }, modifier = Modifier
                 .fillMaxWidth().weight(1f)
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)))
+                .windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)
+                    .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)))
         }
     }
     if (confirmCloseAll) {
