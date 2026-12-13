@@ -5,13 +5,18 @@ import android.os.Bundle
 import android.view.View
 import android.view.WindowManager
 import android.view.contentcapture.ContentCaptureManager
+import android.view.inputmethod.EditorInfo
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.InterceptPlatformTextInput
+import androidx.compose.ui.platform.PlatformTextInputInterceptor
+import androidx.compose.ui.platform.PlatformTextInputMethodRequest
+import androidx.core.view.WindowCompat
 
 class MainActivity : ComponentActivity() {
     private lateinit var browser: BrowserTabs
@@ -27,16 +32,24 @@ class MainActivity : ComponentActivity() {
         }
 
         browser = BrowserPrivacy.openBrowser(this)
+        val store = BrowserPreferences(this)
         setContent {
-            val dark = isSystemInDarkTheme()
-            val glass = GlassColors.forTheme(dark)
-            val scheme = if (dark) {
-                darkColorScheme(primary = glass.accent, surface = glass.background, onSurface = glass.ink)
-            } else {
-                lightColorScheme(primary = glass.accent, surface = glass.background, onSurface = glass.ink)
+            val preferences by store.state.collectAsState(initial = BrowserPreferencesState(available = false))
+            val dark = when (preferences.appearance) {
+                Appearance.System -> isSystemInDarkTheme()
+                Appearance.Light -> false
+                Appearance.Dark -> true
             }
-            MaterialTheme(colorScheme = scheme) {
-                BrowserScreen(browser, glass, onExit = ::finish)
+            SideEffect {
+                WindowCompat.getInsetsController(window, window.decorView).apply {
+                    isAppearanceLightStatusBars = !dark
+                    isAppearanceLightNavigationBars = !dark
+                }
+            }
+            BrowserTheme(dark) { glass ->
+                InterceptPlatformTextInput(NoKeyboardLearning) {
+                    BrowserScreen(browser, preferences, store, glass, onExit = ::finish)
+                }
             }
         }
     }
@@ -45,4 +58,12 @@ class MainActivity : ComponentActivity() {
         BrowserPrivacy.closeBrowser(browser)
         super.onDestroy()
     }
+}
+
+private val NoKeyboardLearning = PlatformTextInputInterceptor { request, next ->
+    next.startInputMethod(PlatformTextInputMethodRequest { editorInfo ->
+        request.createInputConnection(editorInfo).also {
+            editorInfo.imeOptions = editorInfo.imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        }
+    })
 }
