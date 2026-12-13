@@ -1,8 +1,8 @@
-# Cat browser
+# Cat Browser
 
-Cat is a Windows-built Android browser with native Compose tabs and GeckoView `162.0.20261204170453`. Each private tab has its own site storage. Enter an HTTPS URL or a hostname to browse. Sites can still see the public IP address, correlate sign-ins, and collect fingerprinting signals.
+Cat is an Android browser with native Compose tabs and GeckoView `162.0.20261204170453`. Each private tab has its own site storage. Enter an HTTPS address, hostname, or search query. Cat opens a local new-tab page and uses Google for searches by default. You can select another provider, add a custom HTTPS search template, change the theme, and clear site data in **Browser menu → Settings**. Sites can still see your public IP address, correlate sign-ins, and collect fingerprinting signals.
 
-[Milestone 2 release, measurements, and GrapheneOS procedure](docs/milestone-2.md) · [Privacy audit](docs/privacy-audit.md) · [EFF comparison](docs/eff-comparison.md)
+[Cat 0.3.0 verification, screenshots, and GrapheneOS procedure](docs/cat-0.3.md) · [Milestone 2](docs/milestone-2.md) · [Privacy audit](docs/privacy-audit.md) · [EFF comparison](docs/eff-comparison.md)
 
 ## Build and run on Windows
 
@@ -20,6 +20,17 @@ $adb = Join-Path $env:ANDROID_HOME 'platform-tools\adb.exe'
 
 Use `-s <serial>` in place of `-d` if more than one device is connected. For an x86-64 emulator, install `app-x86_64-debug.apk` from the same directory. On GrapheneOS, authorize USB debugging while the phone is unlocked and allow Cat network access for the browsing checks. [GrapheneOS usage guide](https://grapheneos.org/usage)
 
+The local release test APKs use the development signing key. Build fresh unsigned release APKs with `.\gradlew.bat :app:assembleRelease` and use your release signing key for distribution. Keep the signer consistent for in-place upgrades. [Android app signing](https://developer.android.com/studio/publish/app-signing)
+
+Run the device privacy suite with the two audit APKs installed on the same test device. The audit package is separate from the installable browser and runs the test-only Gecko debugger.
+
+```powershell
+.\gradlew.bat :app:assemblePrivacyAudit :app:assemblePrivacyAuditAndroidTest :app:test :app:lintRelease :app:lintPrivacyAudit
+& $adb -s emulator-5580 install -r .\app\build\outputs\apk\privacyAudit\app-x86_64-privacyAudit.apk
+& $adb -s emulator-5580 install -r .\app\build\outputs\apk\androidTest\privacyAudit\app-privacyAudit-androidTest.apk
+python .\tools\privacy_audit.py --serial emulator-5580
+```
+
 ## Privacy and security defaults
 
 | Area | Policy and tradeoff |
@@ -30,6 +41,7 @@ Use `-s <serial>` in place of `-d` if more than one device is connected. For an 
 | DNS and fingerprinting | Gecko uses Android's resolver and respects the device's network and Private DNS configuration. Global Privacy Control and Gecko's private-mode fingerprinting protection are enabled. Disabling WebRTC prevents peer-connection discovery and breaks browser-based calls that depend on WebRTC. |
 | Storage and permissions | Each tab uses a fresh private storage context. Closing a tab clears its quota-managed storage. Gecko reclaims any remaining cookies from that tab after the last private tab closes. Cat stores no app-level history, address drafts, downloads, or restored sessions. Android backups, app-window screenshots, content capture, and autofill are disabled. Site permission requests are denied. Gecko retains an app-private profile, classification lists, and operational files. |
 | Browser services | Gecko Safe Browsing stays enabled with real-time lookups disabled. Gecko can contact network services for blocklist updates and certificate validation. Cat opts out of engine health and usage uploads and disables web push, notifications and the network region lookup. |
+| Searches and sharing | Search providers receive submitted queries and may collect information under their own privacy policies. Cat stores provider configuration and appearance preferences locally in DataStore. Copy marks the URL sensitive for Android's clipboard preview. Share passes the URL to Android's share sheet on request. |
 
 Sources for the engine controls include [GeckoView runtime settings](https://mozilla.github.io/geckoview/javadoc/mozilla-central/org/mozilla/geckoview/GeckoRuntimeSettings.html), [GeckoView content blocking](https://mozilla.github.io/geckoview/javadoc/mozilla-central/org/mozilla/geckoview/ContentBlocking.Settings.html), and the [pinned Gecko security preferences](https://github.com/mozilla-firefox/firefox/blob/FIREFOX_162_0_RELEASE/modules/libpref/init/StaticPrefList.yaml). Review the packaged preferences and rerun the device checks when updating GeckoView.
 
