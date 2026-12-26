@@ -91,16 +91,20 @@ internal fun NewTabPage(prefs: BrowserPreferencesState, colors: GlassColors, eff
     val engine = prefs.search.selected.name
     val label = stringResource(R.string.new_tab_search)
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        val portraitDock = colors.dark && maxHeight >= 515.dp && onSettings != null
-        val top = if (maxHeight < 360.dp) 15.dp else (maxHeight * .20f).coerceAtMost(136.dp)
+        val portraitDock = maxHeight >= 515.dp && onSettings != null
+        val top = if (maxHeight < 360.dp) 15.dp else (maxHeight * .16f).coerceAtMost(112.dp)
         Column(Modifier.widthIn(max = 510.dp).fillMaxWidth().verticalScroll(rememberScrollState())
             .padding(start = 19.dp, end = 19.dp, top = top, bottom = if (portraitDock) 80.dp else 22.dp),
             horizontalAlignment = Alignment.CenterHorizontally) {
-            BrowserGlyph(Glyph.Cat, colors.ink, Modifier.size(69.dp))
-            Text(stringResource(R.string.app_name), Modifier.padding(top = 5.dp).semantics { heading() }, color = colors.ink,
-                style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.SemiBold, letterSpacing = (-.9).sp)
-            Row(Modifier.padding(top = 27.dp).fillMaxWidth().heightIn(min = 54.dp)
-                .glassPanel(colors, effects, energy, radiusDp = 28, opaque = true)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                BrowserGlyph(Glyph.Cat, colors.accent, Modifier.size(44.dp))
+                Text(stringResource(R.string.app_name), Modifier.weight(1f).semantics { heading() },
+                    color = colors.ink, style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.SemiBold, letterSpacing = (-.6).sp)
+            }
+            Row(Modifier.padding(top = 20.dp).fillMaxWidth().heightIn(min = 54.dp)
+                .glassPanel(colors, effects, energy, radiusDp = 16, opaque = true)
                 .padding(start = 15.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 SiteBadge(engine, colors, Modifier.size(29.dp), branded = !prefs.search.selected.id.startsWith("custom-"))
                 BasicTextField(query, Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 13.dp)
@@ -122,7 +126,7 @@ internal fun NewTabPage(prefs: BrowserPreferencesState, colors: GlassColors, eff
                     })
                 ActionIcon(Glyph.Forward, stringResource(R.string.go), colors, query.text.isNotBlank(), onClick = submit)
             }
-            LazyRow(Modifier.padding(top = 21.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            LazyRow(Modifier.fillMaxWidth().padding(top = 18.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(prefs.shortcuts, key = { it.url }) { item ->
                     ShortcutTile(item.name, colors, effects, enabled = true, badge = item.name, branded = item in SiteShortcut.defaults,
                         onLongClick = if (store == null) null else ({ removing = item })) {
@@ -140,10 +144,10 @@ internal fun NewTabPage(prefs: BrowserPreferencesState, colors: GlassColors, eff
             }
             if (error) Text(stringResource(R.string.could_not_save), Modifier.padding(top = 9.dp), color = colors.ink)
         }
-        if (portraitDock && onSettings != null) {
+        if (portraitDock) {
             Row(Modifier.align(Alignment.BottomCenter).padding(horizontal = 19.dp, vertical = 11.dp)
                 .widthIn(max = 510.dp).fillMaxWidth()
-                .glassPanel(colors, effects, energy, radiusDp = 25, opaque = true, refract = false).padding(horizontal = 8.dp),
+                .glassPanel(colors, effects, energy, radiusDp = 16, opaque = true, refract = false).padding(horizontal = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 ActionIcon(Glyph.Private, stringResource(R.string.privacy), colors) { onSettings(SettingsSection.Privacy) }
                 val countLabel = pluralStringResource(R.plurals.private_tabs_open, tabCount, tabCount)
@@ -182,8 +186,8 @@ private fun ShortcutTile(label: String, colors: GlassColors, effects: Boolean, e
     Column(Modifier.width(63.dp).combinedClickable(interactionSource = interaction, indication = null,
         enabled = enabled, role = Role.Button, onLongClick = onLongClick, onClick = onClick),
         horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.size(58.dp).graphicsLayer { scaleX = scale.value; scaleY = scale.value }
-            .glassPanel(colors, effects, energy, radiusDp = 19, refract = false), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(52.dp).graphicsLayer { scaleX = scale.value; scaleY = scale.value }
+            .glassPanel(colors, effects, energy, radiusDp = 14, refract = false), contentAlignment = Alignment.Center) {
             if (badge == null) BrowserGlyph(Glyph.Plus, colors.ink, Modifier.size(24.dp))
             else SiteBadge(badge, colors, Modifier.size(31.dp), branded)
         }

@@ -79,11 +79,11 @@ internal data class GlassColors(
 ) {
     companion object {
         fun forTheme(dark: Boolean) = if (dark) {
-            GlassColors(true, Color(0xFF121722), Color(0xFF232938), Color(0xFFF7F8FC),
-                Color(0xFFBFC8DB), Color(0xFF87D0FF), Color(0xFFABCAFF))
+            GlassColors(true, Color(0xFF141819), Color(0xFF222829), Color(0xFFF7F8FC),
+                Color(0xFFC0CCC9), Color(0xFF8CDACA), Color(0xFF83B8AF))
         } else {
-            GlassColors(false, Color(0xFFE0E7F7), Color(0xFFF3F6FE), Color(0xFF161C29),
-                Color(0xFF444E65), Color(0xFF245CAE), Color(0xFF618ED2))
+            GlassColors(false, Color(0xFFF2F4F1), Color(0xFFFFFFFF), Color(0xFF152421),
+                Color(0xFF455B55), Color(0xFF126755), Color(0xFF428977))
         }
     }
 }

@@ -49,7 +49,7 @@ internal data class BrowserPreferencesState(
     val appearance: Appearance = Appearance.System,
     val websiteAppearance: WebsiteAppearance = WebsiteAppearance.Browser,
     val language: AppLanguage = AppLanguage.System,
-    val lightweight: Boolean = false,
+    val lightweight: Boolean = true,
     val shortcuts: List<SiteShortcut> = SiteShortcut.defaults,
     val available: Boolean = true,
 )
@@ -173,7 +173,7 @@ internal class BrowserPreferences(private val data: DataStore<Preferences>) {
             websiteAppearance = WebsiteAppearance.entries.find { it.name == prefs[websiteAppearance] }
                 ?: WebsiteAppearance.Browser,
             language = AppLanguage.entries.find { it.name == prefs[language] } ?: AppLanguage.System,
-            lightweight = prefs[lightweight] ?: false,
+            lightweight = prefs[lightweight] ?: true,
             shortcuts = readShortcuts(prefs),
         )
     }
