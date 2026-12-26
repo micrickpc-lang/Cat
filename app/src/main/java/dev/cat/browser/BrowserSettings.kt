@@ -107,7 +107,6 @@ internal fun SettingsScreen(section: SettingsSection, prefs: BrowserPreferencesS
             progress.collect { gesture = it.progress }
             goBack()
         } catch (_: CancellationException) {
-            // Return the settings sheet to its original position.
         } finally {
             gesture = 0f
         }

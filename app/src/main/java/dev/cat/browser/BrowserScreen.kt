@@ -440,7 +440,6 @@ private fun Page(tab: BrowserSession, prefs: BrowserPreferencesState, effects: B
             modifier = Modifier.fillMaxSize(),
             onRelease = { it.releaseSession() },
             update = { view ->
-                // setSession releases the previous display before attaching the new one.
                 if (view.session !== session) {
                     if (session == null) view.releaseSession() else view.setSession(session)
                 }

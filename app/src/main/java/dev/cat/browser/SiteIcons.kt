@@ -34,7 +34,7 @@ internal object SiteIcons {
         return URI("https", null, origin.host, origin.port, "/favicon.ico", null, null).toASCIIString()
     }
 
-    @SuppressLint("WrongConstant") // GeckoView documents bitmask flags but its IntDef omits flag = true.
+    @SuppressLint("WrongConstant")
     fun load(runtime: GeckoRuntime, address: String, onLoaded: (Bitmap) -> Unit) {
         val request = WebRequest.Builder(address)
             .cacheMode(WebRequest.CACHE_MODE_NO_STORE)
@@ -68,7 +68,6 @@ internal object SiteIcons {
         try {
             body.close()
         } catch (_: IOException) {
-            // The network stream is already unavailable.
         }
     }
 

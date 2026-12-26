@@ -20,7 +20,6 @@ import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
-/** Host-driven checks use Gecko's USB debugger in the isolated audit application. */
 class PrivacyAuditInstrumentation : Instrumentation() {
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
@@ -105,7 +104,7 @@ class PrivacyAuditInstrumentation : Instrumentation() {
 
     private fun checkAndroidPolicy() {
         val context = targetContext
-        @Suppress("DEPRECATION") // The integer overload is available on API 28.
+        @Suppress("DEPRECATION")
         val pkg = context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
         val receiverPermission = "${context.packageName}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
         check(pkg.requestedPermissions.orEmpty().toSet() == setOf(

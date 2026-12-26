@@ -39,7 +39,7 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 35) voteForImeFrames(window.decorView)
         window.decorView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            @Suppress("DEPRECATION") // Explicit opt-out on Android versions before API 37.
+            @Suppress("DEPRECATION")
             getSystemService(ContentCaptureManager::class.java)?.setContentCaptureEnabled(false)
         }
 
@@ -76,7 +76,6 @@ internal fun BrowserLanguage(language: AppLanguage, content: @Composable () -> U
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val resources = remember(context, configuration, language) {
-        // Override only Android UI resources. GeckoView's process locales feed Accept-Language.
         language.tag?.let {
             context.createConfigurationContext(Configuration(configuration).apply { setLocale(Locale.forLanguageTag(it)) })
                 .resources

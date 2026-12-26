@@ -13,7 +13,6 @@ internal object BrowserPrivacy {
     private var activeBrowser: BrowserTabs? = null
 
     fun openBrowser(context: Context): BrowserTabs {
-        // Android can start the next Activity before destroying the previous one.
         activeBrowser?.close()
         return BrowserTabs(runtime(context)).also { activeBrowser = it }
     }
@@ -33,7 +32,6 @@ internal object BrowserPrivacy {
         })
     }
 
-    // Called on the main thread. GeckoView supports one runtime per process.
     fun runtime(context: Context): GeckoRuntime {
         runtime?.let { return it }
 

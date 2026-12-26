@@ -37,7 +37,6 @@ internal class BrowserTabs(private val runtime: GeckoRuntime) {
         tab.close()
         val remaining = tabs - tab
         if (remaining.isEmpty()) {
-            // End the old private epoch before opening another Gecko session.
             val fresh = createTab()
             tabs = listOf(fresh)
             selected = fresh
@@ -90,7 +89,6 @@ internal class BrowserTabs(private val runtime: GeckoRuntime) {
     }
 
     private companion object {
-        // Gecko clears the whole app profile, including when Android replaces the activity mid-operation.
         var clearInProgress by mutableStateOf(false)
     }
 }

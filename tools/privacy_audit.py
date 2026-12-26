@@ -189,7 +189,6 @@ def page_tree(gecko, console, context_id):
 
 
 def tab_closed(gecko, parent, tab):
-    # A DevTools watcher can retain the BrowsingContext after Gecko destroys its window.
     context = page_tree(gecko, parent, tab["browsingContextID"])
     return (context is None or not context["hasCurrentWindow"]) and not any(
         candidate["browserId"] == tab["browserId"] for candidate in gecko.request("root", "listTabs")["tabs"])
@@ -281,7 +280,6 @@ def check_runtime(gecko, console):
 
 
 def check_tracker_fixture(gecko, console):
-    # Query the installed Gecko classifier locally. The fixture host is never contacted.
     def classified():
         return gecko.evaluate(console, """(async () => {
             const classifier = Cc['@mozilla.org/url-classifier/dbservice;1'].getService(Ci.nsIURIClassifier);
@@ -313,7 +311,6 @@ def find_chrome(adb, label, prefer_clickable=False):
 
 
 def tap_chrome(adb, label, long_press=False):
-    # Element objects without children are falsey, so return the bounds instead.
     def bounds():
         node = find_chrome(adb, label, prefer_clickable=True)
         return node.get("bounds") if node is not None else None
